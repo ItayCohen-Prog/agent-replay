@@ -1,0 +1,16 @@
+[Unit]
+Description=Session Viewer web UI (http://127.0.0.1:8765)
+After=default.target
+
+[Service]
+Type=simple
+ExecStart=@VENV@/bin/session-viewer serve
+Restart=on-failure
+RestartSec=5
+Nice=5
+MemoryHigh=1G
+Environment=PYTHONUNBUFFERED=1
+Environment=OMP_NUM_THREADS=2
+
+[Install]
+WantedBy=default.target

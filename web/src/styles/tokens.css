@@ -1,0 +1,50 @@
+/* Session Viewer: a dark atlas. Colour and type tokens. */
+:root {
+  /* Ground */
+  --abyss: #05060a;
+  --ink-1: #0a0c13;
+  --ink-2: #10131d;
+  --ink-3: #171b28;
+  --line: #1d2231;
+  --line-strong: #2a3044;
+
+  /* Text */
+  --bone: #e8e4da;
+  --bone-2: #c9c6be;
+  --fog: #9599ab;
+  --dim: #666b80;
+
+  /* Accent: pale ion blue for focus, links and selection */
+  --ion: #a8b8ff;
+  --ion-soft: rgb(168 184 255 / 0.14);
+
+  /* Message kinds */
+  --k-user: #f0b37e;
+  --k-agent: #c7a0ff;
+  --k-thinking: #8c90a6;
+  --k-output: #9fc6ff;
+  --k-tool: #6ccfbf;
+  --k-context: #b8a77e;
+  --k-event: #f08a8a;
+
+  /* Type */
+  --serif: "Newsreader Variable", "Iowan Old Style", Georgia, serif;
+  --sans: "Atkinson Hyperlegible Next Variable", system-ui, sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+
+  --fs-xs: 11.5px;
+  --fs-sm: 12.5px;
+  --fs-md: 14px;
+  --fs-body: 15.5px;
+  --fs-lg: 18px;
+  --fs-xl: 26px;
+
+  --radius: 8px;
+  --radius-sm: 5px;
+  --topbar: 48px;
+  --measure: 80ch;
+
+  --glass: rgb(10 12 19 / 0.78);
+  --shadow: 0 10px 40px rgb(0 0 0 / 0.5), 0 1px 0 rgb(255 255 255 / 0.03) inset;
+  color-scheme: dark;
+}

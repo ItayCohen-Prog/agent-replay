@@ -1,0 +1,21 @@
+[Unit]
+Description=Session Viewer collector (archive, index, embed, map)
+After=default.target
+
+[Service]
+Type=simple
+ExecStart=@VENV@/bin/session-viewer daemon
+Restart=on-failure
+RestartSec=30
+TimeoutStopSec=120
+# Stay out of the way of interactive work.
+Nice=10
+IOSchedulingClass=idle
+CPUWeight=20
+MemoryHigh=4G
+Environment=PYTHONUNBUFFERED=1
+Environment=OMP_NUM_THREADS=4
+Environment=NUMBA_NUM_THREADS=4
+
+[Install]
+WantedBy=default.target
