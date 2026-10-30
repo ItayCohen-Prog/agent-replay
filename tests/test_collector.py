@@ -60,3 +60,35 @@ def test_failed_map_rebuild_waits_before_retrying(tmp_path, monkeypatch):
     assert col._map_retry_at > time.time() + 500
     col.start_map_build()
     assert col._map_thread is None  # not again right away
+
+
+def test_a_good_cycle_clears_the_last_error(tmp_path, monkeypatch):
+    from session_viewer.embedder import EmbeddingError
+
+    col = _collector(tmp_path, monkeypatch)
+    monkeypatch.setattr(collector_mod, "MIN_SYNC_INTERVAL", 0)
+    monkeypatch.setattr(collector_mod.signal, "signal", lambda *a: None)
+    monkeypatch.setattr(col, "_watch_thread", lambda: None)
+    stop_wait = col._stop.wait
+    monkeypatch.setattr(col._stop, "wait", lambda timeout=None: stop_wait(0))  # no back-off
+    for name in ("sync_archive", "segment", "finish_map_build", "start_map_build"):
+        monkeypatch.setattr(col, name, lambda *a, **k: None)
+    monkeypatch.setattr(col, "index", lambda **k: 0)
+    seen = []
+
+    def embed():
+        seen.append(dict(col.status))
+        if len(seen) == 1:
+            col._wake.set()  # retry right away
+            raise EmbeddingError("local embedding server did not start: GPU out of memory")
+        if len(seen) == 3:
+            col.stop()
+        else:
+            col._wake.set()
+        return 0
+
+    monkeypatch.setattr(col, "embed", embed)
+    col.run_forever()
+    assert "GPU out of memory" in seen[1]["error"]  # the failure was reported
+    assert "error" not in seen[2]  # the next good cycle cleared it
+    assert "error" not in col.status

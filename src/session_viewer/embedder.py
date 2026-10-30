@@ -92,7 +92,8 @@ class LocalEmbedder(Embedder):
 
     def embed_partial(self, texts: list[str]) -> list[np.ndarray | None]:
         if not embed_service.ensure_running(self.cfg):
-            raise EmbeddingError("local embedding server did not start")
+            reason = embed_service.last_error(self.cfg)
+            raise EmbeddingError("local embedding server did not start" + (f": {reason}" if reason else ""))
         prepared = [self.instruction + t[: self.max_chars] for t in texts]
         out: list[np.ndarray | None] = [None] * len(prepared)
         batch = 16

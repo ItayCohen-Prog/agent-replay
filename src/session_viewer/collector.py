@@ -329,9 +329,15 @@ class Collector:
                     place_new_sessions(self.conn, self.cfg)
                 self.finish_map_build()
                 self.start_map_build()
+                self.status.pop("error", None)  # a good cycle clears the last failure
                 self.write_status(state="idle", last_cycle=time.time(), **self.counts())
             except Exception as exc:  # noqa: BLE001
-                log.exception("collector cycle failed")
+                from .embedder import EmbeddingError
+
+                if isinstance(exc, EmbeddingError):  # expected while the GPU is busy; retried
+                    log.warning("collector cycle failed: %s", exc)
+                else:
+                    log.exception("collector cycle failed")
                 self.write_status(state="error", error=repr(exc)[:500])
                 self._stop.wait(10)
         if self._embedder is not None:

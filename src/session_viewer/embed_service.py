@@ -16,6 +16,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -26,6 +27,7 @@ from .config import Config, load_config
 LOCK_NAME = "embed-service.lock"
 UNIT = "session-viewer-embed"
 TOUCH_NAME = "embed-service.last-used"
+ERROR_NAME = "embed-service.last-error"
 
 
 def _paths(cfg: Config) -> tuple[Path, Path]:
@@ -58,6 +60,30 @@ def healthy(cfg: Config, timeout: float = 1.0) -> bool:
 def touch(cfg: Config) -> None:
     _, t = _paths(cfg)
     t.touch()
+
+
+def _error_file(cfg: Config) -> Path:
+    return _paths(cfg)[0].parent / ERROR_NAME
+
+
+def last_error(cfg: Config, since: float = 0.0) -> str | None:
+    """Why the last llama-server run failed, if it failed at or after ``since``."""
+    f = _error_file(cfg)
+    try:
+        if f.stat().st_mtime < since:
+            return None
+        return f.read_text().strip() or None
+    except OSError:
+        return None
+
+
+def _failure_reason(lines: list[str], returncode: int) -> str:
+    text = "\n".join(lines)
+    if "out of memory" in text:
+        return "GPU out of memory (other programs are using the GPU)"
+    if lines:
+        return lines[-1][:300]
+    return f"llama-server exited with code {returncode}"
 
 
 def _spawn(cfg: Config) -> None:
@@ -102,11 +128,14 @@ def ensure_running(cfg: Config, wait: float = 60.0) -> bool:
             _spawn(cfg)
         except BlockingIOError:
             pass  # already starting or running
-    deadline = time.time() + wait
+    started = time.time()
+    deadline = started + wait
     while time.time() < deadline:
         if healthy(cfg):
             touch(cfg)
             return True
+        if last_error(cfg, since=started):
+            return False  # the server already exited; no point waiting it out
         time.sleep(0.5)
     return False
 
@@ -120,8 +149,11 @@ def serve(cfg: Config) -> int:
         return 0  # another supervisor owns the server
     found = find_llama_server(cfg)
     model = cfg.models_dir / cfg.embedding.local_model_file
+    error_file = _error_file(cfg)
     if found is None or not model.exists():
-        print(f"llama-server or model missing (run `session-viewer setup`): {found} {model}", file=sys.stderr)
+        msg = f"llama-server or model missing (run `session-viewer setup`): {found} {model}"
+        print(msg, file=sys.stderr)
+        error_file.write_text(msg + "\n")
         return 2
     exe, libs = found
     ctx = cfg.embedding.max_input_tokens * 2
@@ -133,8 +165,24 @@ def serve(cfg: Config) -> int:
         "--no-webui", "-lv", "1",
     ]
     env = {**os.environ, "LD_LIBRARY_PATH": libs}
+    error_file.unlink(missing_ok=True)
     proc = subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                            stderr=sys.stderr, preexec_fn=lambda: os.nice(5))
+                            stderr=subprocess.PIPE, preexec_fn=lambda: os.nice(5))
+    # Pass llama-server's log through to ours (the journal) and keep its error lines,
+    # so a failed start can be reported to the clients waiting for it.
+    errors: list[str] = []
+
+    def _relay() -> None:
+        for raw in proc.stderr:
+            sys.stderr.buffer.write(raw)
+            sys.stderr.flush()
+            line = raw.decode(errors="replace").strip()
+            if " E " in line:
+                errors.append(line.split(" E ", 1)[1].strip())
+                del errors[:-20]
+
+    relay = threading.Thread(target=_relay, daemon=True)
+    relay.start()
     stopping = False
 
     def _stop(*_):
@@ -151,12 +199,16 @@ def serve(cfg: Config) -> int:
             if idle > cfg.embedding.idle_shutdown_seconds:
                 break
     finally:
+        crashed = proc.poll() is not None and proc.returncode != 0
         if proc.poll() is None:
             proc.terminate()
             try:
                 proc.wait(10)
             except subprocess.TimeoutExpired:
                 proc.kill()
+    relay.join(5)
+    if crashed:
+        error_file.write_text(_failure_reason(errors, proc.returncode) + "\n")
     return 0
 
 
