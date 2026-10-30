@@ -15,6 +15,7 @@ import time
 
 import orjson
 
+from . import pressure
 from .archive import Archive
 from .config import STATE_DIR, Config
 from .db import connect_writer, get_meta, set_meta
@@ -129,22 +130,39 @@ class Collector:
             from .embedder import make_embedder
 
             self._embedder = make_embedder(self.cfg)
+            self._embedder.background = True
         return self._embedder
 
+    def _set_paused(self, reason: str | None) -> None:
+        """Note (once per change) that background work is waiting for other programs."""
+        was = self.status.get("paused")
+        if reason:
+            if not was:
+                log.info("background work paused: %s", reason)
+            self.status["paused"] = reason
+        elif was:
+            log.info("background work resumed")
+            self.status.pop("paused", None)
+
     def embed(self, force_now: bool = False) -> int:
-        from .embedder import embed_pending
+        from .embedder import EmbeddingPaused, embed_pending
 
         now = time.time()
         if not force_now and now - self._last_embed < EMBED_INTERVAL:
             return 0
-        self._last_embed = now
         quiet = 0 if force_now else EMBED_IDLE_SECONDS
-        if force_now:
-            return embed_pending(self.conn, self.embedder(), quiet_seconds=quiet, stop=self._stop)
         # Work through a big backlog in slices so syncing keeps up in between.
-        n = embed_pending(self.conn, self.embedder(), quiet_seconds=quiet, stop=self._stop,
-                          max_rows=EMBED_SLICE)
-        if n and self._embed_backlog():
+        try:
+            n = embed_pending(self.conn, self.embedder(), quiet_seconds=quiet, stop=self._stop,
+                              max_rows=None if force_now else EMBED_SLICE)
+        except EmbeddingPaused as exc:
+            self._last_embed = now
+            self._set_paused(str(exc))  # tried again on the next run
+            return exc.sessions_done
+        # Set only once it worked, so a failed run is retried (and reported) next cycle.
+        self._last_embed = now
+        self._set_paused(None)
+        if not force_now and n and self._embed_backlog():
             self._last_embed = 0.0
             self._wake.set()
         return n
@@ -205,6 +223,8 @@ class Collector:
         in one short transaction at the end.
         """
         if self._map_thread is not None or time.time() < self._map_retry_at or not self._map_due():
+            return
+        if pressure.memory_blocker(starting=True):  # a rebuild needs a few GB; wait for room
             return
         job = {"started": time.time(), "pending": int(get_meta(self.conn, "map_pending", "0") or 0),
                "built": False}
@@ -329,9 +349,15 @@ class Collector:
                     place_new_sessions(self.conn, self.cfg)
                 self.finish_map_build()
                 self.start_map_build()
+                self.status.pop("error", None)  # a good cycle clears the last failure
                 self.write_status(state="idle", last_cycle=time.time(), **self.counts())
             except Exception as exc:  # noqa: BLE001
-                log.exception("collector cycle failed")
+                from .embedder import EmbeddingError
+
+                if isinstance(exc, EmbeddingError):  # expected while the GPU is busy; retried
+                    log.warning("collector cycle failed: %s", exc)
+                else:
+                    log.exception("collector cycle failed")
                 self.write_status(state="error", error=repr(exc)[:500])
                 self._stop.wait(10)
         if self._embedder is not None:

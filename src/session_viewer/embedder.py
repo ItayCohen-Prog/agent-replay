@@ -11,7 +11,7 @@ import time
 import httpx
 import numpy as np
 
-from . import embed_service
+from . import embed_service, pressure
 from .config import Config
 
 log = logging.getLogger(__name__)
@@ -19,6 +19,12 @@ log = logging.getLogger(__name__)
 
 class EmbeddingError(RuntimeError):
     pass
+
+
+class EmbeddingPaused(EmbeddingError):
+    """Other programs need the GPU or memory; embedding resumes once they don't."""
+
+    sessions_done = 0  # sessions embed_pending finished before the pause
 
 
 def embedding_tag(cfg: Config) -> str:
@@ -35,6 +41,8 @@ def embedding_tag(cfg: Config) -> str:
 class Embedder:
     name = "base"
     model = "none"
+    # Background work waits for a quiet machine; a search someone is waiting on doesn't.
+    background = False
 
     def __init__(self, cfg: Config):
         self.tag = embedding_tag(cfg)
@@ -90,9 +98,19 @@ class LocalEmbedder(Embedder):
         data = sorted(r.json()["data"], key=lambda d: d["index"])
         return [d["embedding"] for d in data]
 
+    def _not_running(self, what: str) -> EmbeddingError:
+        reason = embed_service.last_error(self.cfg)
+        if embed_service.is_pause(reason):
+            return EmbeddingPaused(reason.removeprefix(embed_service.PAUSED))
+        return EmbeddingError(f"local embedding server {what}" + (f": {reason}" if reason else ""))
+
     def embed_partial(self, texts: list[str]) -> list[np.ndarray | None]:
-        if not embed_service.ensure_running(self.cfg):
-            raise EmbeddingError("local embedding server did not start")
+        if not embed_service.healthy(self.cfg):
+            blocker = pressure.gpu_blocker(starting=True) if self.background else None
+            if blocker:
+                raise EmbeddingPaused(blocker)
+            if not embed_service.ensure_running(self.cfg):
+                raise self._not_running("did not start")
         prepared = [self.instruction + t[: self.max_chars] for t in texts]
         out: list[np.ndarray | None] = [None] * len(prepared)
         batch = 16
@@ -104,7 +122,8 @@ class LocalEmbedder(Embedder):
                     out[i + j] = _valid(v)
                 continue
             except (EmbeddingError, httpx.HTTPError):
-                pass
+                if not embed_service.healthy(self.cfg):
+                    raise self._not_running("stopped") from None  # e.g. it gave the GPU back
             # One input was too long for the batch (or the server hiccuped): retry one by
             # one, shrinking an input that keeps failing.
             for j, text in enumerate(chunk):
@@ -209,7 +228,11 @@ def embed_pending(
         if stop is not None and stop.is_set():
             break
         chunk = rows[i:i + batch]
-        vecs = emb.embed_partial([r["text"] for r in chunk])
+        try:
+            vecs = emb.embed_partial([r["text"] for r in chunk])
+        except EmbeddingPaused as exc:
+            exc.sessions_done = len(sessions)  # earlier batches are committed; count them
+            raise
         conn.execute("BEGIN IMMEDIATE")
         for r, v in zip(chunk, vecs):
             if v is None or (dim is not None and v.shape[0] != dim):
