@@ -122,3 +122,38 @@ def test_map_rebuild_waits_while_memory_is_short(tmp_path, monkeypatch):
     monkeypatch.setattr(collector_mod.pressure, "memory_blocker", lambda starting=True: "memory is under pressure")
     col.start_map_build()
     assert col._map_thread is None
+
+
+def test_foreground_embedding_survives_a_pause(tmp_path, monkeypatch):
+    """`session-viewer sync --embed` / `map` keep going when the GPU is busy."""
+    from session_viewer import embedder as embedder_mod
+
+    col = _collector(tmp_path, monkeypatch)
+
+    def pending(*a, **k):
+        raise embedder_mod.EmbeddingPaused("other programs are using the GPU")
+
+    monkeypatch.setattr(embedder_mod, "embed_pending", pending)
+    monkeypatch.setattr(col, "embedder", lambda: None)
+    assert col.embed(force_now=True) == 0
+    assert col.status["paused"] == "other programs are using the GPU"
+
+
+def test_a_failed_embedding_run_is_retried_next_cycle(tmp_path, monkeypatch):
+    from session_viewer import embedder as embedder_mod
+
+    col = _collector(tmp_path, monkeypatch)
+    calls = []
+
+    def pending(*a, **k):
+        calls.append(1)
+        raise embedder_mod.EmbeddingError("llama-server or model missing")
+
+    monkeypatch.setattr(embedder_mod, "embed_pending", pending)
+    monkeypatch.setattr(col, "embedder", lambda: None)
+    for _ in range(2):
+        try:
+            col.embed()
+        except embedder_mod.EmbeddingError:
+            pass
+    assert len(calls) == 2  # not skipped by the interval, so its error isn't cleared unseen

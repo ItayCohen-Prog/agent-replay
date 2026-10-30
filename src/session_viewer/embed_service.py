@@ -114,8 +114,10 @@ def _spawn(cfg: Config) -> None:
     if shutil.which("systemd-run") and os.environ.get("XDG_RUNTIME_DIR"):
         r = subprocess.run(
             ["systemd-run", "--user", "--quiet", "--collect", f"--unit={UNIT}",
-             "--property=Nice=19", "--property=CPUSchedulingPolicy=idle", "--property=CPUWeight=idle",
-             "--property=IOSchedulingClass=idle", "--property=MemoryHigh=4G", "--property=MemoryMax=6G",
+             # Only llama-server runs at idle CPU priority (see _lowest_priority): this
+             # supervisor must still get scheduled on a busy machine to give the GPU back.
+             "--property=Nice=19", "--property=IOSchedulingClass=idle",
+             "--property=MemoryHigh=4G", "--property=MemoryMax=6G",
              "--setenv=PYTHONUNBUFFERED=1",
              *([f"--setenv=SESSION_VIEWER_CONFIG={os.environ['SESSION_VIEWER_CONFIG']}"]
                if os.environ.get("SESSION_VIEWER_CONFIG") else []),
@@ -127,7 +129,7 @@ def _spawn(cfg: Config) -> None:
     subprocess.Popen(
         cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
         stderr=open(cfg.data_dir / "run" / "embed-service.log", "ab"),
-        start_new_session=True, env=env, preexec_fn=_lowest_priority,
+        start_new_session=True, env=env, preexec_fn=lambda: os.nice(19),
     )
 
 

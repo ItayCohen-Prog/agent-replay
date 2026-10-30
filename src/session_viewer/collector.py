@@ -150,19 +150,19 @@ class Collector:
         now = time.time()
         if not force_now and now - self._last_embed < EMBED_INTERVAL:
             return 0
-        self._last_embed = now
         quiet = 0 if force_now else EMBED_IDLE_SECONDS
-        if force_now:
-            return embed_pending(self.conn, self.embedder(), quiet_seconds=quiet, stop=self._stop)
         # Work through a big backlog in slices so syncing keeps up in between.
         try:
             n = embed_pending(self.conn, self.embedder(), quiet_seconds=quiet, stop=self._stop,
-                              max_rows=EMBED_SLICE)
+                              max_rows=None if force_now else EMBED_SLICE)
         except EmbeddingPaused as exc:
+            self._last_embed = now
             self._set_paused(str(exc))  # tried again on the next run
             return 0
+        # Set only once it worked, so a failed run is retried (and reported) next cycle.
+        self._last_embed = now
         self._set_paused(None)
-        if n and self._embed_backlog():
+        if not force_now and n and self._embed_backlog():
             self._last_embed = 0.0
             self._wake.set()
         return n
