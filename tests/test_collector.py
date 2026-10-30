@@ -9,6 +9,7 @@ from session_viewer.db import get_meta, set_meta
 
 def _collector(tmp_path, monkeypatch):
     monkeypatch.setattr(collector_mod, "STATE_DIR", tmp_path / "state")
+    monkeypatch.setattr(collector_mod.pressure, "memory_blocker", lambda starting=True: None)
     cfg = Config(data_dir=tmp_path, archive_dir=tmp_path / "archive", openai_key_file=None)
     return collector_mod.Collector(cfg)
 
@@ -92,3 +93,32 @@ def test_a_good_cycle_clears_the_last_error(tmp_path, monkeypatch):
     assert "GPU out of memory" in seen[1]["error"]  # the failure was reported
     assert "error" not in seen[2]  # the next good cycle cleared it
     assert "error" not in col.status
+
+
+def test_embedding_pauses_for_other_programs_and_resumes(tmp_path, monkeypatch):
+    from session_viewer import embedder as embedder_mod
+
+    col = _collector(tmp_path, monkeypatch)
+    busy = ["other programs are using the GPU (90% busy)"]
+
+    def pending(*a, **k):
+        if busy:
+            raise embedder_mod.EmbeddingPaused(busy[0])
+        return 0
+
+    monkeypatch.setattr(embedder_mod, "embed_pending", pending)
+    monkeypatch.setattr(col, "embedder", lambda: None)
+    assert col.embed(force_now=False) == 0
+    assert col.status["paused"] == busy[0]
+    busy.clear()
+    col._last_embed = 0.0
+    col.embed()
+    assert "paused" not in col.status
+
+
+def test_map_rebuild_waits_while_memory_is_short(tmp_path, monkeypatch):
+    col = _collector(tmp_path, monkeypatch)
+    monkeypatch.setattr(col, "_map_due", lambda: True)
+    monkeypatch.setattr(collector_mod.pressure, "memory_blocker", lambda starting=True: "memory is under pressure")
+    col.start_map_build()
+    assert col._map_thread is None

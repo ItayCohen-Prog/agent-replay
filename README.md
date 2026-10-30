@@ -177,7 +177,11 @@ Measured on a laptop with 32 CPU threads, 31 GB of RAM and an 8 GB RTX 4070, wit
 | RAM | About 0.5 to 1 GB for the collector and web server together, up to about 2 GB for the few minutes a map rebuild takes. The collector is capped at 4 GB. |
 | CPU | About 2% of one core while agents are writing, close to 0 when idle, plus about 1.5 CPU-minutes per map rebuild (3 to 6 a day). |
 
-Both services run at low CPU and I/O priority, so they yield to anything interactive. The embedding server processes about 6,000 tokens per second on that GPU.
+The collector and the embedding server run at idle CPU and I/O priority: they only get CPU time and disk access that nothing else wants. The web server runs at low priority, so the UI stays responsive.
+
+GPU and memory have no such priority, so the background work checks for itself. The embedding server starts only when the GPU has room for it plus 1 GB to spare, other programs use less than 25% of the GPU, and memory isn't tight. While it runs, it checks every 10 seconds. If other programs leave less than 0.5 GB of VRAM free, use more than half the GPU, or put memory under heavy pressure for two checks in a row, it exits and frees its 2.4 GB. A map rebuild waits until enough memory is free. Collecting and indexing never pause. Embedding picks up again on its own, at most three minutes after there is room again, and the Status page shows why it is paused in the meantime. A search you run yourself still starts the embedding server even when background work is paused.
+
+The embedding server processes about 6,000 tokens per second on that GPU.
 
 ## Configuration
 

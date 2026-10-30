@@ -35,7 +35,9 @@ def test_a_failed_start_records_why(tmp_path, monkeypatch):
         "exit 1\n"
     ))
     _serve(cfg, monkeypatch)
-    assert embed_service.last_error(cfg) == "GPU out of memory (other programs are using the GPU)"
+    reason = embed_service.last_error(cfg)
+    assert reason == "paused: the GPU ran out of memory (other programs are using it)"
+    assert embed_service.is_pause(reason)
     assert embed_service.last_error(cfg, since=time.time() + 60) is None  # older than asked
 
 
@@ -70,3 +72,32 @@ def test_ensure_running_stops_waiting_once_the_server_has_failed(tmp_path, monke
     assert embed_service.ensure_running(cfg, wait=30) is False
     assert time.time() - t0 < 10  # not the full wait, and the old failure didn't end it at once
     assert time.time() - t0 >= 1
+
+
+def test_the_server_gives_the_gpu_back_when_others_need_it(tmp_path, monkeypatch):
+    cfg = _cfg(tmp_path, "exec sleep 60\n")
+    monkeypatch.setattr(embed_service, "PRESSURE_CHECK_SECONDS", 0)
+    seen = []
+
+    def blocker(starting, own_pids):
+        seen.append((starting, own_pids))
+        return "other programs are using the GPU (90% busy)"
+
+    monkeypatch.setattr(embed_service.pressure, "gpu_blocker", blocker)
+    t0 = time.time()
+    _serve(cfg, monkeypatch)
+    assert time.time() - t0 < 15  # stopped after two busy checks, not the idle timeout
+    assert len(seen) == 2 and seen[0][0] is False and seen[0][1]  # judged without our own use
+    reason = embed_service.last_error(cfg)
+    assert reason == "paused: other programs are using the GPU (90% busy)"
+    assert embed_service.is_pause(reason)
+
+
+def test_one_busy_spike_does_not_stop_the_server(tmp_path, monkeypatch):
+    cfg = _cfg(tmp_path, "exec sleep 60\n")
+    cfg.embedding.idle_shutdown_seconds = 7
+    monkeypatch.setattr(embed_service, "PRESSURE_CHECK_SECONDS", 0)
+    answers = iter(["busy", None, "busy", None, "busy", None])
+    monkeypatch.setattr(embed_service.pressure, "gpu_blocker", lambda **k: next(answers, None))
+    _serve(cfg, monkeypatch)
+    assert embed_service.last_error(cfg) is None  # left by the idle timeout instead

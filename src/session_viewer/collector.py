@@ -15,6 +15,7 @@ import time
 
 import orjson
 
+from . import pressure
 from .archive import Archive
 from .config import STATE_DIR, Config
 from .db import connect_writer, get_meta, set_meta
@@ -129,10 +130,22 @@ class Collector:
             from .embedder import make_embedder
 
             self._embedder = make_embedder(self.cfg)
+            self._embedder.background = True
         return self._embedder
 
+    def _set_paused(self, reason: str | None) -> None:
+        """Note (once per change) that background work is waiting for other programs."""
+        was = self.status.get("paused")
+        if reason:
+            if not was:
+                log.info("background work paused: %s", reason)
+            self.status["paused"] = reason
+        elif was:
+            log.info("background work resumed")
+            self.status.pop("paused", None)
+
     def embed(self, force_now: bool = False) -> int:
-        from .embedder import embed_pending
+        from .embedder import EmbeddingPaused, embed_pending
 
         now = time.time()
         if not force_now and now - self._last_embed < EMBED_INTERVAL:
@@ -142,8 +155,13 @@ class Collector:
         if force_now:
             return embed_pending(self.conn, self.embedder(), quiet_seconds=quiet, stop=self._stop)
         # Work through a big backlog in slices so syncing keeps up in between.
-        n = embed_pending(self.conn, self.embedder(), quiet_seconds=quiet, stop=self._stop,
-                          max_rows=EMBED_SLICE)
+        try:
+            n = embed_pending(self.conn, self.embedder(), quiet_seconds=quiet, stop=self._stop,
+                              max_rows=EMBED_SLICE)
+        except EmbeddingPaused as exc:
+            self._set_paused(str(exc))  # tried again on the next run
+            return 0
+        self._set_paused(None)
         if n and self._embed_backlog():
             self._last_embed = 0.0
             self._wake.set()
@@ -205,6 +223,8 @@ class Collector:
         in one short transaction at the end.
         """
         if self._map_thread is not None or time.time() < self._map_retry_at or not self._map_due():
+            return
+        if pressure.memory_blocker(starting=True):  # a rebuild needs a few GB; wait for room
             return
         job = {"started": time.time(), "pending": int(get_meta(self.conn, "map_pending", "0") or 0),
                "built": False}

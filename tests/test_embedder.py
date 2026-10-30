@@ -53,3 +53,38 @@ def test_tag_tracks_settings_that_change_vectors():
     d.embedding.openai_dimensions = 256
     tags = {embedding_tag(x) for x in (a, b, c, d)}
     assert len(tags) == 4
+
+
+def _local(tmp_path, monkeypatch, background):
+    from session_viewer import embedder as embedder_mod
+
+    cfg = Config(data_dir=tmp_path, archive_dir=tmp_path / "archive", openai_key_file=None)
+    emb = embedder_mod.LocalEmbedder(cfg)
+    emb.background = background
+    started = []
+    monkeypatch.setattr(embedder_mod.embed_service, "healthy", lambda cfg, timeout=1.0: False)
+    monkeypatch.setattr(embedder_mod.embed_service, "ensure_running", lambda cfg: started.append(1) or False)
+    monkeypatch.setattr(embedder_mod.pressure, "gpu_blocker", lambda starting=True: "other programs are using the GPU")
+    return emb, started
+
+
+def test_background_embedding_waits_for_a_free_gpu(tmp_path, monkeypatch):
+    import pytest
+
+    from session_viewer.embedder import EmbeddingPaused
+
+    emb, started = _local(tmp_path, monkeypatch, background=True)
+    with pytest.raises(EmbeddingPaused, match="other programs"):
+        emb.embed_partial(["x"])
+    assert started == []  # never tried to load the model
+
+
+def test_a_search_still_tries_to_start_the_server(tmp_path, monkeypatch):
+    import pytest
+
+    from session_viewer.embedder import EmbeddingError, EmbeddingPaused
+
+    emb, started = _local(tmp_path, monkeypatch, background=False)
+    with pytest.raises(EmbeddingError) as info:
+        emb.embed_partial(["x"])
+    assert started == [1] and not isinstance(info.value, EmbeddingPaused)
