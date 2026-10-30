@@ -131,11 +131,13 @@ def test_foreground_embedding_survives_a_pause(tmp_path, monkeypatch):
     col = _collector(tmp_path, monkeypatch)
 
     def pending(*a, **k):
-        raise embedder_mod.EmbeddingPaused("other programs are using the GPU")
+        exc = embedder_mod.EmbeddingPaused("other programs are using the GPU")
+        exc.sessions_done = 3
+        raise exc
 
     monkeypatch.setattr(embedder_mod, "embed_pending", pending)
     monkeypatch.setattr(col, "embedder", lambda: None)
-    assert col.embed(force_now=True) == 0
+    assert col.embed(force_now=True) == 3  # sessions embedded before the pause still count
     assert col.status["paused"] == "other programs are using the GPU"
 
 

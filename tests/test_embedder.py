@@ -88,3 +88,27 @@ def test_a_search_still_tries_to_start_the_server(tmp_path, monkeypatch):
     with pytest.raises(EmbeddingError) as info:
         emb.embed_partial(["x"])
     assert started == [1] and not isinstance(info.value, EmbeddingPaused)
+
+
+def test_a_pause_keeps_count_of_what_was_already_embedded(env):
+    import pytest
+
+    from session_viewer.embedder import EmbeddingPaused
+
+    conn, archive, tmp = env
+    conn.execute("INSERT INTO sessions(id, source, n_messages, updated_at) VALUES ('s1','t',1,0), ('s2','t',1,0)")
+    conn.execute("INSERT INTO segments(session_id, idx, text, text_hash) VALUES ('s1',0,'one','h1'), ('s2',0,'two','h2')")
+
+    class _PausesSecond(_Flaky):
+        calls = 0
+
+        def embed_partial(self, texts):
+            self.calls += 1
+            if self.calls == 2:
+                raise EmbeddingPaused("other programs are using the GPU")
+            return super().embed_partial(texts)
+
+    with pytest.raises(EmbeddingPaused) as info:
+        embed_pending(conn, _PausesSecond(Config()), quiet_seconds=0, batch=1)
+    assert info.value.sessions_done == 1
+    assert conn.execute("SELECT count(*) FROM embeddings").fetchone()[0] == 1

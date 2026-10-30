@@ -158,7 +158,7 @@ class Collector:
         except EmbeddingPaused as exc:
             self._last_embed = now
             self._set_paused(str(exc))  # tried again on the next run
-            return 0
+            return exc.sessions_done
         # Set only once it worked, so a failed run is retried (and reported) next cycle.
         self._last_embed = now
         self._set_paused(None)

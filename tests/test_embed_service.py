@@ -101,3 +101,12 @@ def test_one_busy_spike_does_not_stop_the_server(tmp_path, monkeypatch):
     monkeypatch.setattr(embed_service.pressure, "gpu_blocker", lambda **k: next(answers, None))
     _serve(cfg, monkeypatch)
     assert embed_service.last_error(cfg) is None  # left by the idle timeout instead
+
+
+def test_a_failure_before_spawn_returns_still_counts(tmp_path, monkeypatch):
+    cfg = _cfg(tmp_path, "exit 1\n")
+    monkeypatch.setattr(embed_service, "_spawn",
+                        lambda cfg: embed_service._error_file(cfg).write_text("GPU out of memory\n"))
+    t0 = time.time()
+    assert embed_service.ensure_running(cfg, wait=30) is False
+    assert time.time() - t0 < 5

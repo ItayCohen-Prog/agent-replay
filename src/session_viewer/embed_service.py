@@ -135,6 +135,7 @@ def _spawn(cfg: Config) -> None:
 
 def ensure_running(cfg: Config, wait: float = 60.0) -> bool:
     """Start the supervisor if needed and wait until the server answers."""
+    started = time.time()  # before spawning: a supervisor may fail before _spawn returns
     touch(cfg)
     if healthy(cfg):
         return True
@@ -147,8 +148,7 @@ def ensure_running(cfg: Config, wait: float = 60.0) -> bool:
             _spawn(cfg)
         except BlockingIOError:
             pass  # already starting or running
-    started = time.time()
-    deadline = started + wait
+    deadline = time.time() + wait
     while time.time() < deadline:
         if healthy(cfg):
             touch(cfg)

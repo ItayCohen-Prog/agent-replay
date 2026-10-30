@@ -24,6 +24,8 @@ class EmbeddingError(RuntimeError):
 class EmbeddingPaused(EmbeddingError):
     """Other programs need the GPU or memory; embedding resumes once they don't."""
 
+    sessions_done = 0  # sessions embed_pending finished before the pause
+
 
 def embedding_tag(cfg: Config) -> str:
     """Identity of everything that shapes a vector. Stored with each embedding; when it
@@ -226,7 +228,11 @@ def embed_pending(
         if stop is not None and stop.is_set():
             break
         chunk = rows[i:i + batch]
-        vecs = emb.embed_partial([r["text"] for r in chunk])
+        try:
+            vecs = emb.embed_partial([r["text"] for r in chunk])
+        except EmbeddingPaused as exc:
+            exc.sessions_done = len(sessions)  # earlier batches are committed; count them
+            raise
         conn.execute("BEGIN IMMEDIATE")
         for r, v in zip(chunk, vecs):
             if v is None or (dim is not None and v.shape[0] != dim):
