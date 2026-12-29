@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import re
 import sqlite3
+import threading
 
 from .projects import project_group
 
@@ -143,7 +144,8 @@ def session_units(sess, rows) -> list[dict]:
     return units
 
 
-def build_segments(conn: sqlite3.Connection, limit: int | None = None) -> int:
+def build_segments(conn: sqlite3.Connection, limit: int | None = None,
+                   stop: threading.Event | None = None) -> int:
     """(Re)build segments for sessions whose content changed. Returns sessions processed."""
     todo = conn.execute(
         "SELECT id, title, project, started_at, hidden, content_version, n_messages FROM sessions "
@@ -152,6 +154,8 @@ def build_segments(conn: sqlite3.Connection, limit: int | None = None) -> int:
     ).fetchall()
     done = 0
     for sess in todo:
+        if stop is not None and stop.is_set():
+            break
         conn.execute("BEGIN IMMEDIATE")
         try:
             if sess["hidden"] or not sess["n_messages"]:

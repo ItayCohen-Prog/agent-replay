@@ -1,0 +1,13 @@
+[Unit]
+Description=Collect new Session Viewer sessions at night
+
+[Timer]
+# Every 15 minutes from 03:00 to 05:45. Once a run has finished everything, the later ones
+# exit at once; they are for a night that was interrupted or when the GPU was in use.
+OnCalendar=*-*-* 03..05:00/15:00
+AccuracySec=1s
+# A missed night is not made up for in the daytime.
+Persistent=false
+
+[Install]
+WantedBy=timers.target

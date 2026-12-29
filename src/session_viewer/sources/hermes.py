@@ -291,7 +291,7 @@ class HermesSource(Source):
         owners: dict[str, set[str]] = {}
         for sid, text in conn.execute(
             "SELECT session_id, text FROM messages WHERE session_id >= 'hermes:' AND session_id < 'hermes;' "
-            "AND kind IN ('user','agent')"
+            "AND +kind IN ('user','agent')"
         ):
             owners.setdefault(prompt_key(text), set()).add(sid)
         keys = sorted(owners)
@@ -314,7 +314,7 @@ class HermesSource(Source):
         try:
             for hid, hidden in rows:
                 msgs = conn.execute(
-                    "SELECT id, text, inherited FROM messages WHERE session_id=? AND kind='user'", (hid,)).fetchall()
+                    "SELECT id, text, inherited FROM messages WHERE session_id=? AND +kind='user'", (hid,)).fetchall()
                 found = {m[0]: holders(m[1]) for m in msgs}
                 matched = {mid for mid, where in found.items() if where}
                 considered = [m for m in msgs if not (m[1] or "").lstrip().startswith("/")]

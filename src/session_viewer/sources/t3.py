@@ -58,7 +58,7 @@ def _prompt_keys(conn, sid: str) -> set[str]:
     from .claude import prompt_key
 
     return {prompt_key(t) for (t,) in conn.execute(
-        "SELECT text FROM messages WHERE session_id=? AND kind IN ('user','agent')", (sid,))}
+        "SELECT text FROM messages WHERE session_id=? AND +kind IN ('user','agent')", (sid,))}
 
 
 def _covered(conn, sid: str, have: set[str], if_empty: bool) -> bool:
@@ -131,16 +131,21 @@ class T3Source(Source):
         cursor = ctx.get_cursor(SRC, key("seq"))
         if cursor is not None and int(cursor) >= max_seq and not ctx.full:
             return []
-        if cursor is None or ctx.full:
+        # T3 thins out its event log after a day or two, so after some missed runs the events
+        # alone could overlook a thread: its own time of last change is checked as well.
+        seen_until = ctx.get_cursor(SRC, key("updated_at"))
+        newest = con.execute("SELECT max(updated_at) FROM orchestration_v2_projection_threads").fetchone()[0]
+        if cursor is None or seen_until is None or ctx.full:
             threads = [r[0] for r in con.execute("SELECT thread_id FROM orchestration_v2_projection_threads")]
         else:
             threads = [
                 r[0]
                 for r in con.execute(
-                    f"""SELECT DISTINCT stream_id FROM orchestration_events
+                    f"""SELECT stream_id FROM orchestration_events
                         WHERE application_event_version=2 AND sequence > ? AND aggregate_kind='thread'
-                          AND event_type NOT IN ({','.join('?' * len(SKIP_EVENTS))})""",
-                    (int(cursor), *SKIP_EVENTS),
+                          AND event_type NOT IN ({','.join('?' * len(SKIP_EVENTS))})
+                        UNION SELECT thread_id FROM orchestration_v2_projection_threads WHERE updated_at >= ?""",
+                    (int(cursor), *SKIP_EVENTS, seen_until),
                 )
             ]
         changed = []
@@ -151,6 +156,8 @@ class T3Source(Source):
             except sqlite3.Error:
                 continue
         ctx.set_cursor(SRC, key("seq"), str(max_seq))
+        if newest is not None:
+            ctx.set_cursor(SRC, key("updated_at"), newest)
         return changed
 
     def _export_thread(self, con, ctx, tid: str, prefix: str = SRC, key=lambda k: k, db: Path | None = None) -> bool:

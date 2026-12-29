@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
 import logging
+import os
 import sys
 import time
+from datetime import datetime, timedelta
 
-from .config import load_config
+from .config import Config, load_config
 
 
 def _setup_logging(verbose: bool) -> None:
@@ -20,10 +23,73 @@ def _setup_logging(verbose: bool) -> None:
         logging.getLogger(noisy).setLevel(logging.WARNING)
 
 
+def _only_collector(cfg: Config):
+    """A lock held for the life of the process, or None if another one is collecting. Two at
+    once could append the same bytes to an archived file."""
+    run = cfg.data_dir / "run"
+    run.mkdir(parents=True, exist_ok=True)
+    fh = open(run / "collector.lock", "a")
+    try:
+        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        fh.close()
+        print("another session-viewer process is collecting already", file=sys.stderr)
+        return None
+    return fh
+
+
+def window_at(spec: str, now: float) -> tuple[float, float] | None:
+    """Start and end of the daily window ("03:00-06:00") that ``now`` falls in, or None."""
+    first, last = (datetime.strptime(t.strip(), "%H:%M").time() for t in spec.split("-"))
+    today = datetime.fromtimestamp(now).date()
+    for day in (today, today - timedelta(days=1)):  # a window can run past midnight
+        start = datetime.combine(day, first)
+        end = datetime.combine(day if last > first else day + timedelta(days=1), last)
+        if start.timestamp() <= now < end.timestamp():
+            return start.timestamp(), end.timestamp()
+    return None
+
+
+def cmd_run(args) -> int:
+    from .db import connect_reader, get_meta, set_meta
+
+    cfg = load_config()
+    window = None
+    if args.window:
+        # The timer also fires when the machine wakes up after the window, and every few
+        # minutes inside it: do nothing outside it or once tonight's work is finished.
+        window = window_at(args.window, time.time())
+        if window is None:
+            print(f"outside {args.window}; nothing to do now")
+            return 0
+        if cfg.db_path.exists():
+            conn = connect_reader(cfg.db_path)
+            try:
+                if float(get_meta(conn, "window_done", "0")) >= window[0]:
+                    return 0
+            finally:
+                conn.close()
+    lock = _only_collector(cfg)
+    if lock is None:
+        return 0 if window else 1
+    # Read when numba and OpenMP load, for the map.
+    os.environ.setdefault("OMP_NUM_THREADS", "4")
+    os.environ.setdefault("NUMBA_NUM_THREADS", "4")
+    from .collector import Collector
+
+    col = Collector(cfg)
+    if col.run_once(until=window[1] if window else None) and window:
+        set_meta(col.conn, "window_done", str(window[0]))
+    return 0
+
+
 def cmd_sync(args) -> int:
     from .collector import Collector
 
     cfg = load_config()
+    lock = _only_collector(cfg)
+    if lock is None:
+        return 1
     col = Collector(cfg)
     t0 = time.time()
     changed = col.sync_archive(full=args.full)
@@ -43,6 +109,9 @@ def cmd_daemon(args) -> int:
     from .collector import Collector
 
     cfg = load_config()
+    lock = _only_collector(cfg)
+    if lock is None:
+        return 1
     Collector(cfg).run_forever()
     return 0
 
@@ -75,6 +144,9 @@ def cmd_map(args) -> int:
     from .collector import Collector
 
     cfg = load_config()
+    lock = _only_collector(cfg)
+    if lock is None:
+        return 1
     col = Collector(cfg)
     col.segment()
     if not args.no_embed:
@@ -93,7 +165,7 @@ def cmd_import_host(args) -> int:
     totals = import_host(cfg, args.host, [Path(p) for p in args.profiles], only=only, full=args.full)
     for name, n in sorted(totals.items()):
         print(f"{name}: {n} files changed")
-    print("The collector indexes the new files; if it is not running, run `session-viewer sync`.")
+    print("The next nightly run indexes the new files; `session-viewer run` does it now.")
     return 0
 
 
@@ -108,13 +180,18 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("-v", "--verbose", action="store_true")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
+    p = sub.add_parser("run", help="collect everything new once: archive, index, embed, map")
+    p.add_argument("--window", metavar="HH:MM-HH:MM",
+                   help="do nothing outside these hours, or when a run in them has finished everything")
+    p.set_defaults(func=cmd_run)
+
     p = sub.add_parser("sync", help="copy new transcripts into the archive and index them once")
     p.add_argument("--full", action="store_true", help="re-export database sources from scratch")
     p.add_argument("--embed", action="store_true", help="also embed new text")
     p.add_argument("--map", action="store_true", help="also rebuild the semantic map")
     p.set_defaults(func=cmd_sync)
 
-    p = sub.add_parser("daemon", help="run the background collector")
+    p = sub.add_parser("daemon", help="collect continuously instead of once a night")
     p.set_defaults(func=cmd_daemon)
 
     p = sub.add_parser("serve", help="run the web UI")

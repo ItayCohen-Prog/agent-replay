@@ -1,0 +1,10 @@
+[Unit]
+Description=Stop the Session Viewer collector at 06:00
+
+[Timer]
+OnCalendar=*-*-* 06:00:00
+AccuracySec=1s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

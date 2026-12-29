@@ -1152,7 +1152,7 @@ class CursorSource(Source):
                     t3_children[t3_parent] = {
                         _key(re.sub(r"^\*\*[^\n]*\*\*\n\n", "", r[0] or "")): r[1]
                         for r in conn.execute(
-                            "SELECT text, link_session FROM messages WHERE session_id=? AND kind='agent' "
+                            "SELECT text, link_session FROM messages WHERE session_id=? AND +kind='agent' "
                             "AND direction='out' AND link_session LIKE 't3:%'", (t3_parent,))
                     }
                 child = t3_children[t3_parent].get(key)

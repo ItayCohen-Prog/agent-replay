@@ -1,8 +1,9 @@
-"""The background collector: archive → index → segments → embeddings → map.
+"""The collector: archive → index → segments → embeddings → map.
 
-It is the only process that writes to the index database. It reacts to file-system
-events (inotify via watchfiles) and also rescans on a timer, so a missed event only
-delays an update.
+It is the only process that writes to the index database. ``run_once`` handles everything
+new since the last run and returns; a systemd timer starts it at night. ``run_forever`` is
+the always-on alternative: it reacts to file-system events (inotify via watchfiles) and
+also rescans on a timer, so a missed event only delays an update.
 """
 
 from __future__ import annotations
@@ -35,6 +36,7 @@ EMBED_INTERVAL = 180          # run the embedder at most this often
 EMBED_SLICE = 1500            # segments per embedder run while a backlog remains
 MAP_MIN_INTERVAL = 1200       # full map rebuilds are at most this frequent
 MAP_MAX_INTERVAL = 6 * 3600
+MAP_NEEDS_SECONDS = 600       # a night run doesn't start a rebuild this close to its end
 
 
 class Collector:
@@ -67,10 +69,12 @@ class Collector:
         """
         changed: list[str] = []
         for src in self.sources:
+            if self._stop.is_set():
+                break
             roots = src.mirror_roots()
             try:
                 if walk:
-                    changed += self.archive.mirror_roots(roots)
+                    changed += self.archive.mirror_roots(roots, stop=self._stop)
                 elif dirty:
                     changed += self._mirror_dirty(src.name, roots, dirty)
             except Exception:  # noqa: BLE001
@@ -111,7 +115,7 @@ class Collector:
     def index(self, budget: float | None = None, settle: float = 0.0) -> int:
         """Parse changed archive files. Cross-source reconciliation (mirrors, links, sender
         models) runs after changes, at most once per ``settle`` seconds."""
-        n = self.indexer.run(limit_seconds=budget)
+        n = self.indexer.run(limit_seconds=budget, stop=self._stop)
         if n:
             self._finalize_due = True
         if self._finalize_due and time.time() - self._last_finalize >= settle:
@@ -123,7 +127,7 @@ class Collector:
     def segment(self) -> int:
         from .segmenter import build_segments
 
-        return build_segments(self.conn)
+        return build_segments(self.conn, stop=self._stop)
 
     def embedder(self):
         if self._embedder is None:
@@ -275,6 +279,97 @@ class Collector:
         except Exception:  # noqa: BLE001
             log.debug("status write failed", exc_info=True)
 
+    # -- one pass ------------------------------------------------------------------------
+    def run_once(self, until: float | None = None) -> bool:
+        """Handle everything new since the last run, then return.
+
+        Each file, session and batch of embeddings is committed as it is done, so a run that
+        is stopped (SIGTERM) loses nothing and the next one goes on from there. Returns False
+        if work was left: it was stopped, or embedding or the map waits for other programs.
+        ``until`` is when the run will be stopped; no map rebuild starts just before that.
+        """
+        in_map = False
+
+        def on_signal(*_) -> None:
+            self.stop()
+            if in_map:  # the map is written in one transaction at the very end
+                raise KeyboardInterrupt
+
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            signal.signal(sig, on_signal)
+        t0 = time.time()
+        left: list[str] = []
+        last = [t0, time.process_time()]
+
+        def done(what: str) -> None:
+            now, cpu = time.time(), time.process_time()
+            log.info("%s in %.1fs (%.1fs of CPU)", what, now - last[0], cpu - last[1])
+            last[:] = now, cpu
+
+        try:
+            self.write_status(state="syncing")
+            changed = self.sync_archive()
+            done(f"archived {len(changed)} changed files")
+            n = self.indexer.run(stop=self._stop)
+            if not self._stop.is_set():
+                self.indexer.finalize()
+                done(f"indexed {n} files")
+            if not self._stop.is_set():
+                done(f"split {self.segment()} sessions into turns")
+            if not self._stop.is_set():
+                self.write_status(state="embedding")
+                added = self.embed(force_now=True)
+                self._place(added)
+                done(f"embedded {added} sessions")
+                if self.status.get("paused"):
+                    left.append(self.status["paused"])
+            if not self._stop.is_set() and not left and self._map_due():
+                blocker = pressure.memory_blocker(starting=True)
+                if blocker:
+                    left.append(blocker)
+                elif until is not None and until - time.time() < MAP_NEEDS_SECONDS:
+                    left.append("too late to rebuild the map")
+                else:
+                    self.write_status(state="mapping")
+                    in_map = True
+                    self.build_map()
+                    in_map = False
+                    done("rebuilt the map")
+        except KeyboardInterrupt:
+            if self.conn.in_transaction:
+                self.conn.execute("ROLLBACK")
+        except Exception as exc:  # noqa: BLE001
+            log.exception("run failed")
+            left.append(repr(exc)[:500])
+        finally:
+            in_map = False
+            if self._embedder is not None:
+                self._embedder.close()
+        if self._stop.is_set():
+            left.append("stopped")
+        self.write_status(state="idle", last_run_at=t0, last_run_seconds=round(time.time() - t0),
+                          last_run_cpu_seconds=round(time.process_time()),
+                          last_run_result="complete" if not left else "to be continued: " + "; ".join(left),
+                          **self.counts())
+        log.info("run %s after %.0fs, %.0fs of CPU", self.status["last_run_result"],
+                 time.time() - t0, time.process_time())
+        return not left
+
+    def _place(self, added: int) -> None:
+        """Title newly embedded sessions and put them on the current map."""
+        if not added:
+            return
+        from .mapper import place_new_sessions
+        from .titler import generate_titles
+
+        if self._map_thread is None:  # a running rebuild titles sessions itself
+            try:
+                generate_titles(self.conn, self.cfg)
+            except Exception:  # noqa: BLE001 - titles are cosmetic
+                log.exception("titling failed")
+        set_meta(self.conn, "map_pending", str(int(get_meta(self.conn, "map_pending", "0") or 0) + added))
+        place_new_sessions(self.conn, self.cfg)
+
     # -- loop --------------------------------------------------------------------------
     def _watch_thread(self) -> None:
         try:
@@ -333,20 +428,7 @@ class Collector:
                     self._wake.set()  # keep going on the next loop without waiting
                 self.segment()
                 self.write_status(state="embedding")
-                added = self.embed()
-                if added:
-                    from .mapper import place_new_sessions
-                    from .titler import generate_titles
-
-                    if self._map_thread is None:  # a running rebuild titles sessions itself
-                        try:
-                            generate_titles(self.conn, self.cfg)
-                        except Exception:  # noqa: BLE001 - titles are cosmetic
-                            log.exception("titling failed")
-
-                    set_meta(self.conn, "map_pending",
-                             str(int(get_meta(self.conn, "map_pending", "0") or 0) + added))
-                    place_new_sessions(self.conn, self.cfg)
+                self._place(self.embed())
                 self.finish_map_build()
                 self.start_map_build()
                 self.status.pop("error", None)  # a good cycle clears the last failure

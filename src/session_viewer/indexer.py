@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import sqlite3
+import threading
 import time
 from pathlib import Path
 
@@ -193,16 +194,22 @@ class Indexer:
         return None
 
     def pending(self) -> list[sqlite3.Row]:
-        return self.conn.execute(
-            "SELECT path, size, indexed_size, index_generation, parse_state FROM archive_files "
-            "ORDER BY path"
+        rows = self.conn.execute(
+            "SELECT path, size, indexed_size, index_generation, parse_state, origin_ino FROM archive_files"
         ).fetchall()
+        # Source by source. Within a folder the older file first (btrfs numbers files in the
+        # order they are created): when a session and its continuation arrive in the same run,
+        # the history they share belongs to the one that is parsed first.
+        return sorted(rows, key=lambda r: (r["path"].split("/")[:2], r["origin_ino"] or 0, r["path"]))
 
-    def run(self, limit_seconds: float | None = None, only: set[str] | None = None) -> int:
+    def run(self, limit_seconds: float | None = None, only: set[str] | None = None,
+            stop: threading.Event | None = None) -> int:
         started = time.monotonic()
         done = 0
         self.budget_exhausted = False
         for row in self.pending():
+            if stop is not None and stop.is_set():
+                break
             rel = row["path"]
             if only is not None and rel not in only:
                 continue

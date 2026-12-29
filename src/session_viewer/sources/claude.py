@@ -642,9 +642,11 @@ def hide_prompt_only_sessions(conn, prefix: str, real_prefix: str, indexer=None)
             have = set()
             if canon:
                 have = {prompt_key(t) for (t,) in conn.execute(
-                    "SELECT text FROM messages WHERE session_id=? AND kind IN ('user','agent')", (canon,))}
+                    "SELECT text FROM messages WHERE session_id=? AND +kind IN ('user','agent')", (canon,))}
+            # The + keeps SQLite on the session index. Without it the planner takes the index on
+            # ``kind`` and reads every prompt ever written, once per recovered session.
             msgs = conn.execute(
-                "SELECT id, text, inherited FROM messages WHERE session_id=? AND kind='user'", (sid,)).fetchall()
+                "SELECT id, text, inherited FROM messages WHERE session_id=? AND +kind='user'", (sid,)).fetchall()
             considered = [m for m in msgs if not (m[1] or "").lstrip().startswith("/")]
             def found(text: str | None) -> bool:
                 k = prompt_key(text)

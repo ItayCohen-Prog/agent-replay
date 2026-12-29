@@ -2,7 +2,7 @@
 
 Session Viewer keeps a permanent copy of every AI agent conversation on your machine and lets you read, search and explore all of them in one place. It covers Claude Code, Codex, Cursor, T3 Code, Gemini CLI, Grok CLI, VS Code Copilot, OpenCode, Hermes and a few others.
 
-Agent tools delete or rewrite their transcripts over time. Claude Code, for example, removes them after about 30 days. A background collector copies each new message into an archive within seconds and never touches the originals. A local web UI then gives you:
+Agent tools delete or rewrite their transcripts over time. Claude Code, for example, removes them after about 30 days. Every night a collector copies what is new into an archive. It never touches the originals. A local web UI then gives you:
 
 - **Map.** A zoomable semantic map of all your sessions. Zoomed out you see broad topics. Zoom in for sub-topics, then single sessions and their individual turns.
 - **Browse.** A file-tree reader, grouped by project, source or model. Each transcript tells apart your prompts, model thinking, final answers, tool calls and messages one agent sent another.
@@ -33,22 +33,23 @@ deploy/install.sh
 1. Creates the Python environment with uv.
 2. Downloads llama.cpp and the embedding model, both pinned with checksums.
 3. Builds the web UI.
-4. Installs and starts two systemd user services.
+4. Installs the systemd user units: the web UI, and a timer that collects new sessions at night.
 5. Enables lingering so the services keep running after you log out.
 
 On Omarchy it also adds a "Session Viewer" app launcher. The UI is at http://127.0.0.1:8765.
 
-The first sync copies and indexes everything already on disk, then embeds it and builds the map. The UI is usable while it runs, and the Status page shows how much is embedded so far.
+The first run copies and indexes everything already on disk, then embeds it and builds the map. It starts the next night at 03:00, or right away with `session-viewer run`. The UI is usable while it runs, and the Status page shows how much is embedded so far.
 
 To give it an OpenAI key, put the key in `~/.config/session-viewer/openai_key`, set `OPENAI_API_KEY` in the services' environment, or point `openai_key_file` at an existing file (see [Configuration](#configuration)).
 
 Day-to-day commands:
 
 ```bash
-session-viewer status                 # collector state
-session-viewer sync --embed --map     # one full pass in the foreground
+session-viewer run                    # collect everything new now
+session-viewer status                 # when it last ran, and whether it finished
 session-viewer map                    # rebuild the map now
-journalctl --user -u session-viewer-collector -f
+journalctl --user -u session-viewer-collector    # what each night did, with times
+systemctl --user list-timers 'session-viewer*'   # when it runs next
 ```
 
 The command lives in `.venv/bin/` inside the checkout; add it to your PATH or call it from there.
@@ -87,7 +88,7 @@ session-viewer import-host windows /mnt/windows/Users/me /mnt/windows/Users/Othe
 session-viewer import-host windows-wsl /mnt/windows/Users/me/AppData/Local/wsl/{…}/ext4.vhdx
 ```
 
-Each source reads the profile's copy of its store (on Windows under `AppData\Roaming` as well as the home folder) and writes it to `<source>/hosts/<name>/…` in the archive, next to this machine's own files. Databases are copied to a scratch folder first and read there. A WSL disk image is unpacked with `qemu-img` and `debugfs`, without root. Sessions keep their usual ids, so a conversation that exists on both machines is stored once and gets `host` in its details. Running the command again copies only what changed. The collector, or `session-viewer sync`, indexes the new files.
+Each source reads the profile's copy of its store (on Windows under `AppData\Roaming` as well as the home folder) and writes it to `<source>/hosts/<name>/…` in the archive, next to this machine's own files. Databases are copied to a scratch folder first and read there. A WSL disk image is unpacked with `qemu-img` and `debugfs`, without root. Sessions keep their usual ids, so a conversation that exists on both machines is stored once and gets `host` in its details. Running the command again copies only what changed. The next nightly run, or `session-viewer run`, indexes the new files.
 
 ## The archive
 
@@ -95,22 +96,25 @@ The archive lives at `~/.local/share/session-viewer/archive`, and the index and 
 
 - Growing JSONL transcripts are extended by appending the new bytes only.
 - On btrfs the first copy of a file is a reflink, so it takes no extra space until the original changes.
-- Before appending, the collector compares the archived bytes with the original's: in full for files up to 32 MB, and for larger files in full at least every 5 minutes and by dense sampling in between. If an original was rewritten rather than appended to, the old archived copy moves to `.versions/` before the new one replaces it.
-- A large file appended after a sampled comparison is marked unverified until a full comparison runs, within five minutes, even if it does not change again.
+- Before appending, the collector compares the archived bytes with the original's: in full, except that `session-viewer daemon` compares files over 32 MB in full only every 5 minutes and by dense sampling in between. If an original was rewritten rather than appended to, the old archived copy moves to `.versions/` before the new one replaces it.
+- A large file appended after a sampled comparison is marked unverified until a full comparison runs, even if it does not change again.
 - Database-backed tools (T3, Cursor, Codex thread metadata, Hermes) are exported as JSONL, one file per conversation. Where records change in place, the export is an append-only log: a changed record is appended again and the newest copy wins, so every earlier state stays in the file. An export that gets replaced keeps its previous copy in `.versions/` unless the new content is the old content plus more. Pure metadata exports (Codex's thread list) keep no versions.
 - If an original is deleted, the archived copy stays.
 
-## How quickly things show up
+## When it runs
 
-The collector reacts to file changes (inotify) instead of polling on a timer. It also checks the database-backed tools every 30 seconds, and walks every source every 5 minutes in case an event was missed.
+The collector runs at night and not at all in between: no process waits or watches during the day. New sessions are in the viewer the next morning.
 
-| After a message is written | |
-|---|---|
-| a few seconds | in Browse, the Messages feed and text search. An open transcript extends by itself (the UI checks every 15 seconds). T3 Code saves a tool call only once it has finished, so that is when it appears in a T3 thread. |
-| 1.5 to 5 minutes after the conversation pauses | its turns are embedded (searchable by meaning) and a new session gets a dot next to similar sessions. Waiting for a 90-second pause keeps a conversation that is still being written from being embedded over and over. |
-| every 20 minutes to 6 hours | the full map rebuild: layout, topics and their names. It runs when 25 new sessions have arrived (at most every 20 minutes), or after 6 hours if anything changed. |
+- `session-viewer-collector.timer` starts it at 03:00. It handles what changed since the last run, in this order: copy, index, embed, title, and rebuild the map (layout, topics and their names) if any session was added or changed. Then it exits. A normal night takes a few minutes.
+- The timer fires again every 15 minutes until 05:45. If the night's work is finished, that start exits at once. If it was interrupted, or the GPU or memory was in use, it goes on from there.
+- `session-viewer-collector-stop.timer` stops whatever is still running at 06:00. Every file, session and batch of embeddings is saved as it is done, so the next night goes on where this one stopped.
+- If the machine is off or asleep at night, that night is skipped, not made up for in the daytime. The next night covers both. `session-viewer run` does it at any time.
 
-A rebuild takes a few minutes, mostly naming topics. It runs on its own thread, so copying and indexing carry on meanwhile, and the open map picks up both new dots and rebuilt topics without a reload.
+Tools delete old transcripts (Claude Code after about 30 days), so something is lost only if no run happens for that long, or if a transcript is created and deleted within one day.
+
+To change the hours, edit `--window` in the service and `OnCalendar` in both timers (`systemctl --user edit --full <unit>`), then run `systemctl --user daemon-reload`.
+
+To collect continuously instead, run `session-viewer daemon` as a service. It reacts to file changes (inotify), checks the database-backed tools every 30 seconds, and rebuilds the map at most every 20 minutes. New messages then show up within seconds.
 
 ## Message kinds
 
@@ -165,7 +169,7 @@ To use OpenAI's API instead:
 backend = "openai"            # text-embedding-3-large at 1024 dimensions
 ```
 
-Every vector records the settings that produced it (backend, model, instruction, truncation, dimensions). After changing any of them, restart the services; the collector then re-embeds everything, and search and the map only ever use vectors made with the current settings.
+Every vector records the settings that produced it (backend, model, instruction, truncation, dimensions). After changing any of them, restart the web service; the next run re-embeds everything, and search and the map only ever use vectors made with the current settings.
 
 ## Resource use
 
@@ -173,22 +177,22 @@ Measured on a laptop with 32 CPU threads, 31 GB of RAM and an 8 GB RTX 4070, wit
 
 | | |
 |---|---|
-| VRAM | 2.4 GB while the embedding server is loaded, which is only in short bursts after new conversation. 0 the rest of the time. |
-| RAM | About 0.5 to 1 GB for the collector and web server together, up to about 2 GB for the few minutes a map rebuild takes. The collector is capped at 4 GB. |
-| CPU | About 2% of one core while agents are writing, close to 0 when idle, plus about 1.5 CPU-minutes per map rebuild (3 to 6 a day). |
+| VRAM | 2.4 GB while the embedding server is loaded, which is only for a few minutes a night and for searches by meaning. 0 the rest of the time. |
+| RAM | About 0.1 GB for the web server. The collector takes 0.5 to 2 GB while it runs and is capped at 4 GB. |
+| CPU | About 1 to 3 minutes a night for a day's sessions (measured with 4.4 GB of transcripts touched in a day), of which about 1.5 minutes is the map rebuild. 0 the rest of the day. |
 
 The collector and the embedding server run at idle CPU and I/O priority: they only get CPU time and disk access that nothing else wants. The web server runs at low priority, so the UI stays responsive.
 
-GPU and memory have no such priority, so the background work checks for itself. The embedding server starts only when the GPU has room for it plus 1 GB to spare, other programs use less than 25% of the GPU, and memory isn't tight. While it runs, it checks every 10 seconds. If other programs leave less than 0.5 GB of VRAM free, use more than half the GPU, or put memory under heavy pressure for two checks in a row, it exits and frees its 2.4 GB. A map rebuild waits until enough memory is free. Collecting and indexing never pause. Embedding picks up again on its own within a few minutes of there being room, and the Status page shows why it is paused in the meantime. A search you run yourself still starts the embedding server even when background work is paused.
+GPU and memory have no such priority, so the background work checks for itself. The embedding server starts only when the GPU has room for it plus 1 GB to spare, other programs use less than 25% of the GPU, and memory isn't tight. While it runs, it checks every 10 seconds. If other programs leave less than 0.5 GB of VRAM free, use more than half the GPU, or put memory under heavy pressure for two checks in a row, it exits and frees its 2.4 GB. A map rebuild waits until enough memory is free. Collecting and indexing never pause. Embedding and the map are tried again every 15 minutes until 06:00, then the next night, and the Status page shows what they waited for. A search you run yourself still starts the embedding server even when background work is paused.
 
 The embedding server processes about 6,000 tokens per second on that GPU.
 
 ## Configuration
 
-Settings go in `~/.config/session-viewer/config.toml` (or the file named by `SESSION_VIEWER_CONFIG`). Every key is optional. The services read it at start, so restart them after a change:
+Settings go in `~/.config/session-viewer/config.toml` (or the file named by `SESSION_VIEWER_CONFIG`). Every key is optional. The collector reads it on every run; restart the web UI after a change:
 
 ```bash
-systemctl --user restart session-viewer-collector session-viewer-web
+systemctl --user restart session-viewer-web
 ```
 
 ```toml
@@ -224,7 +228,7 @@ cd web && npm install && npm run dev     # proxies /api to 127.0.0.1:8765
 | `src/session_viewer/sources/` | One reader per agent tool: where its files are and how its records map to messages |
 | `src/session_viewer/archive.py` | Copying into the archive, append detection, versions |
 | `src/session_viewer/indexer.py`, `db.py`, `model.py` | The SQLite index and the message model |
-| `src/session_viewer/collector.py` | The background service: file watching, scheduling, map rebuilds |
+| `src/session_viewer/collector.py` | The nightly pass, and the always-on alternative with file watching |
 | `src/session_viewer/embedder.py`, `embed_service.py` | Local and OpenAI embeddings, the on-demand llama.cpp unit |
 | `src/session_viewer/mapper.py`, `labeler.py`, `titler.py`, `segmenter.py` | Layout, topics, topic names, session titles, sub-topics |
 | `src/session_viewer/server.py` | The HTTP API, documented in [docs/API.md](docs/API.md) |

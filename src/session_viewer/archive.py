@@ -16,6 +16,7 @@ import os
 import shutil
 import sqlite3
 import subprocess
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -289,11 +290,13 @@ class Archive:
                 except OSError:
                     continue
 
-    def mirror_roots(self, roots: Iterable[MirrorRoot]) -> list[str]:
+    def mirror_roots(self, roots: Iterable[MirrorRoot], stop: threading.Event | None = None) -> list[str]:
         changed: list[str] = []
         for root in roots:
             seen = set()
             for src, rel in self.walk(root):
+                if stop is not None and stop.is_set():
+                    return changed
                 seen.add(rel)
                 try:
                     if self.mirror_file(root.source, src, rel):

@@ -1,0 +1,10 @@
+[Unit]
+Description=Stop the Session Viewer collector at the end of its hours
+
+[Service]
+Type=oneshot
+# systemd does not stop a frozen unit (something may have paused it, e.g. during a game).
+ExecStart=-systemctl --user --quiet thaw session-viewer-collector.service
+ExecStart=-systemctl --user stop session-viewer-collector.service
+# The embedding server; not loaded unless it is running.
+ExecStart=-systemctl --user --quiet stop session-viewer-embed.service
