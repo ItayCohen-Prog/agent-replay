@@ -69,10 +69,15 @@ def excerpt(text: str | None, limit: int = 240) -> str:
 
 
 _COLUMNS = (
-    "id, hidden, source, harness, provider, model, title, project, n_messages, updated_at, content_version, "
+    "id, hidden, source, harness, provider, model, models, title, project, n_messages, updated_at, content_version, "
     "CASE WHEN json_valid(extra) THEN json_extract(extra, '$.prompts_only') END AS prompts_only"
 )
 _VISIBLE = "n_messages > 0 AND hidden=0"
+
+
+def model_names(row) -> list[str]:
+    """Every model a session used. Older rows may only name the last one."""
+    return orjson.loads(row["models"] or b"[]") or ([row["model"]] if row["model"] else [])
 
 
 class Index:
@@ -93,13 +98,21 @@ class Index:
     def close(self) -> None:
         self.conn.close()
 
-    def visible_sessions(self, source=None, project=None, limit=None) -> list[sqlite3.Row]:
-        return self.conn.execute(
+    def visible_sessions(
+        self, source=None, project=None, limit=None, selection=None
+    ) -> list[sqlite3.Row]:
+        """Filter on metadata first, so an excluded model never costs a transcript read."""
+        rows = self.conn.execute(
             f"SELECT {_COLUMNS} FROM sessions WHERE {_VISIBLE} "
             "AND (? IS NULL OR source=?) AND (? IS NULL OR project=?) "
-            "ORDER BY updated_at DESC, id LIMIT ?",
-            (source, source, project, project, limit if limit is not None else -1),
+            "ORDER BY updated_at DESC, id",
+            (source, source, project, project),
         ).fetchall()
+        if selection is not None:
+            kept = [row for row in rows if any(map(selection.includes, model_names(row) or [None]))]
+            selection.sessions_excluded = len(rows) - len(kept)
+            rows = kept
+        return rows[:limit]
 
     def session(self, session_id: str) -> sqlite3.Row | None:
         return self.conn.execute(
@@ -115,6 +128,33 @@ class Index:
             "OR (kind='agent' AND direction='in')) ORDER BY seq, id",
             (session_id,),
         )
+
+    def full_text(self, row) -> str:
+        """Read a capped message back from the local archive. Fall back to the indexed text."""
+        text = row["text"] or ""
+        if len(text) >= (row["text_len"] or 0) or not row["raw_ref"]:
+            return text
+        config = load_config()
+        root = config.archive_dir if config.db_path == self.path else self.path.parent / "archive"
+        try:
+            name, offset, length = row["raw_ref"].rsplit(":", 2)
+            path = (root / name).resolve()
+            if not path.is_relative_to(root.resolve()):
+                return text
+            with path.open("rb") as file:
+                file.seek(int(offset))
+                pending = [orjson.loads(file.read(int(length)))]
+        except (OSError, ValueError):
+            return text
+        best = text
+        while pending:
+            value = pending.pop()
+            if isinstance(value, str):
+                if value.lstrip().startswith(text[:120]) and len(value) > len(best):
+                    best = value
+            elif isinstance(value, dict | list):
+                pending.extend(value.values() if isinstance(value, dict) else value)
+        return best
 
     def turn_model(self, session_id: str, prompt_seq: int) -> str | None:
         """Use only this turn's last recorded respondent, never a later session majority."""

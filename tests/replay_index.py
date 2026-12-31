@@ -15,9 +15,9 @@ def write_index(path: Path, sessions: list[dict]) -> Path:
     """Write ``sessions`` into a new index at ``path``.
 
     Each session dict has ``id``, ``source``, and ``messages``. Optional keys:
-    ``title``, ``harness``, ``provider``, ``model``, ``project``, ``hidden``.
+    ``title``, ``harness``, ``provider``, ``model``, ``models``, ``project``, ``hidden``, ``extra``.
     Each message is ``(kind, text)`` or a dict with those keys plus ``tool``,
-    ``final``, ``author_kind``.
+    ``final``, ``author_kind``, ``model``.
     """
     conn = connect_writer(path)
     try:
@@ -29,8 +29,8 @@ def write_index(path: Path, sessions: list[dict]) -> Path:
                 counts[kind] = counts.get(kind, 0) + 1
             conn.execute(
                 "INSERT INTO sessions(id, source, harness, provider, model, title, project, "
-                "n_messages, counts, hidden, started_at, updated_at) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                "n_messages, counts, hidden, started_at, updated_at, models, extra) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     sess["id"],
                     sess["source"],
@@ -44,6 +44,8 @@ def write_index(path: Path, sessions: list[dict]) -> Path:
                     1 if sess.get("hidden") else 0,
                     sess.get("started_at", 1_700_000_000.0),
                     sess.get("updated_at", 1_700_000_100.0),
+                    json.dumps(sess["models"]) if "models" in sess else None,
+                    json.dumps(sess["extra"]) if "extra" in sess else None,
                 ),
             )
             for seq, raw in enumerate(messages):
@@ -55,7 +57,7 @@ def write_index(path: Path, sessions: list[dict]) -> Path:
                     extra = raw
                 conn.execute(
                     "INSERT INTO messages(uid, session_id, seq, ts, kind, final, author_kind, "
-                    "tool, text, text_len, inherited) VALUES (?,?,?,?,?,?,?,?,?,?,0)",
+                    "tool, text, text_len, model, inherited) VALUES (?,?,?,?,?,?,?,?,?,?,?,0)",
                     (
                         f"{sess['id']}:{seq}",
                         sess["id"],
@@ -67,6 +69,7 @@ def write_index(path: Path, sessions: list[dict]) -> Path:
                         extra.get("tool"),
                         text,
                         len(text),
+                        extra.get("model"),
                     ),
                 )
     finally:

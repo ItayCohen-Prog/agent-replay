@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 from typing import Annotated, Literal
@@ -42,6 +43,17 @@ FileName = Annotated[str, AfterValidator(safe_name)]
 Files = Annotated[dict[FileName, str], Field(max_length=128)]
 
 
+def safe_pattern(pattern: str) -> str:
+    try:
+        re.compile(pattern)
+    except re.error:
+        raise ValueError("expected a valid regular expression") from None
+    return pattern
+
+
+Pattern = Annotated[str, StringConstraints(min_length=1, max_length=2_000), AfterValidator(safe_pattern)]
+
+
 class Contract(BaseModel):
     model_config = ConfigDict(
         extra="forbid", strict=True, allow_inf_nan=False, hide_input_in_errors=True
@@ -64,7 +76,42 @@ class PythonGrader(Contract):
     code: Text
 
 
-Check = Annotated[ContainsGrader | FileGrader | PythonGrader, Field(discriminator="kind")]
+class AnswerGrader(Contract):
+    """Search the final answer. Use absent for behavior a fix should remove."""
+
+    kind: Literal["answer"] = "answer"
+    pattern: Pattern
+    expect: Literal["present", "absent"] = "present"
+
+    def passes(self, output: str) -> bool:
+        found = re.search(self.pattern, output, re.I | re.S)
+        return bool(found) == (self.expect == "present")
+
+
+class ToolGrader(Contract):
+    """Judge what the agent did, not what it said. Needs a solver that records tool calls."""
+
+    kind: Literal["tool"] = "tool"
+    tool: Pattern = "."
+    pattern: Pattern = "."
+    expect: Literal["called", "not_called"] = "called"
+
+    def passes(self, trace: list[ToolCall]) -> bool:
+        found = any(
+            re.search(self.tool, call.tool) and re.search(self.pattern, call.input, re.S)
+            for call in trace
+        )
+        return found == (self.expect == "called")
+
+
+Check = Annotated[
+    ContainsGrader | FileGrader | PythonGrader | AnswerGrader | ToolGrader, Field(discriminator="kind")
+]
+
+
+class ToolCall(Contract):
+    tool: str = Field(min_length=1, max_length=200)
+    input: str = Field(default="", max_length=20_000)
 
 
 def validate_tree(files: dict[str, str]):
@@ -81,10 +128,13 @@ def validate_tree(files: dict[str, str]):
 class Submission(Contract):
     output: str = Field(default="", max_length=128_000)
     files: Files = Field(default_factory=dict)
+    # None means the solver cannot record tool calls, which differs from calling none.
+    trace: list[ToolCall] | None = Field(default=None, max_length=500)
     cost_usd: float | None = Field(default=None, ge=0, le=1e8)
     latency_ms: int | None = Field(default=None, ge=0, le=86_400_000)
     served_model: str | None = Field(default=None, min_length=1, max_length=200)
     input_tokens: int | None = Field(default=None, ge=0, le=10**10)
+    cached_tokens: int | None = Field(default=None, ge=0, le=10**10)
     output_tokens: int | None = Field(default=None, ge=0, le=10**10)
 
     @model_validator(mode="after")
@@ -107,11 +157,14 @@ class EvalTask(Contract):
     categories: list[FailureCategory] = Field(default_factory=list)
     commit: str | None = Field(default=None, pattern=r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
     files: Files = Field(default_factory=dict)
+    # Copies of user-level files such as .claude/CLAUDE.md, for solvers that emulate a home directory.
+    home: Files = Field(default_factory=dict)
     checks: list[Check] = Field(default_factory=list, max_length=12)
 
     @model_validator(mode="after")
     def valid(self):
         validate_tree(self.files)
+        validate_tree(self.home)
         if len(self.model_dump_json(indent=2).encode()) >= MAX_BYTES:
             raise ValueError("task exceeds 2 MiB")
         return self
@@ -197,6 +250,17 @@ def snapshot(repo: Path, revision: str, names: list[str]) -> dict:
         files[name] = value
         validate_tree(files)
     return dict(commit=commit, files=files)
+
+
+def home_files(home: Path, names: list[str]) -> dict[str, str]:
+    """Copy chosen instruction files. The originals are only read."""
+    files = {}
+    for name in names:
+        path = home / safe_name(name.removeprefix("~/"))
+        if path.suffix.lower() not in {".md", ".mdc"}:
+            raise ValueError("only Markdown instruction files can be copied from your home")
+        files[name.removeprefix("~/")] = read_bytes(path).decode()
+    return files
 
 
 def save_task(task: EvalTask, path: Path) -> None:

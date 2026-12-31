@@ -12,22 +12,27 @@ from contextlib import closing
 from pathlib import Path
 
 from .adapters import Chat, Imported, Script
+from .agents import ClaudeCode
+from .diagnose import PATIENCE, make_analyst, render, render_fix, saved_fix, suggest
 from .evals import (
     ContainsGrader,
     PythonGrader,
+    ToolGrader,
     extract_task,
+    home_files,
     load_suite,
     read_bytes,
     save_task,
     snapshot,
 )
-from .history import history, record
+from .fixes import Fix, load_fix
+from .history import history, record, saved_fixes
 from .index import Index
 from .mining import mine_index
+from .models import select_models
 from .report import render_report
-from .runner import render_run, run_suite, select_tasks
+from .runner import render_run, run_suite
 from .sandbox import DEFAULT_IMAGE, ExecutionError, Sandbox
-from .suggestions import TARGETS, suggest_config
 from .taxonomy import FailureCategory as Category
 
 
@@ -42,29 +47,79 @@ def output(value):
     print(json.dumps(value, indent=2, ensure_ascii=False))
 
 
-def inspect_archive(args):
+def percent(value):
+    n = float(value)
+    if not 0 < n <= 100:
+        raise argparse.ArgumentTypeError("expected a percentage above 0 and up to 100")
+    return n
+
+
+def report(args):
     with closing(Index.open()) as idx:
-        report = mine_index(
+        selection = select_models(idx, use=args.use_model, all_models=args.all_models)
+        found = mine_index(
             idx,
             source=args.source,
             project=args.project,
             category=args.category,
             limit=args.recent,
             evidence=False,
+            selection=selection,
         )
-        if args.cmd == "report":
-            report.load_evidence(idx, limit=args.limit, hits_per_session=12 if args.json else 4)
-    if args.cmd == "suggest":
-        print(suggest_config(report, args.target, repo=args.repo, minimum=args.minimum), end="")
-    elif args.json:
-        output(report.page(args.limit))
+        found.load_evidence(idx, limit=args.limit, hits_per_session=12 if args.json else 4)
+    if args.json:
+        output(found.page(args.limit))
     else:
-        print(render_report(report, max_sessions=args.limit), end="")
+        print(render_report(found, max_sessions=args.limit), end="")
+
+
+def suggest_fixes(args):
+    with closing(Index.open()) as idx:
+        selection = select_models(idx, use=args.use_model, all_models=args.all_models)
+        analyst = None
+        if args.analyst and not args.dry_run:
+            analyst = make_analyst(args.analyst, args.analyst_model, selection, args.rates)
+        result = suggest(
+            idx,
+            selection,
+            analyst,
+            source=args.source,
+            project=args.project,
+            recent=args.recent,
+            limit=args.limit,
+            patience=args.patience,
+            usage_limit=args.usage_limit,
+            save=not args.no_save,
+            progress=lambda line: print(line, file=sys.stderr),
+        )
+    if args.json:
+        output(result)
+    else:
+        print("\n".join(selection.lines()))
+        print(render(result))
+
+
+def fixes(args):
+    found = saved_fixes(args.limit, fix_id=args.id)
+    if args.id and not found:
+        raise ValueError("fix not found")
+    if args.json:
+        output(found)
+    else:
+        print("\n".join(render_fix(item) for item in found) or "No saved fixes yet.")
+
+
+def find_fix(value: str) -> Fix:
+    if found := saved_fixes(1, fix_id=value):
+        return saved_fix(found[0])
+    return load_fix(Path(value))
 
 
 def extract(args):
     fields = snapshot(args.repo, args.rev, args.file) if args.file else {}
-    checks = []
+    fields["home"] = home_files(Path.home(), args.home)
+    checks = [ToolGrader(pattern=p) for p in args.require_call]
+    checks += [ToolGrader(pattern=p, expect="not_called") for p in args.forbid_call]
     if args.expect:
         checks.append(ContainsGrader(needles=args.expect))
     for path in args.check:
@@ -79,10 +134,11 @@ def extract(args):
 
 
 def run(args):
-    rule = Category(args.compare_rule) if args.compare_rule else None
-    tasks = select_tasks(load_suite(args.suite), rule)
+    fix = find_fix(args.fix) if args.fix else None
+    tasks = load_suite(args.suite)
     executable = args.agent or any(isinstance(c, PythonGrader) for t in tasks for c in t.checks)
-    if not 1 <= args.timeout <= 600:
+    timeout = args.timeout or (600 if args.claude else 30)
+    if not args.claude and timeout > 600:
         raise ValueError("timeout must be between 1 and 600 seconds")
     if args.endpoint:
         if not args.model or not args.allow_send:
@@ -91,11 +147,13 @@ def run(args):
             raise ValueError("rates must be finite nonnegative USD per million tokens")
     elif args.model or args.rates or args.allow_send:
         raise ValueError("model, rates and --allow-send require --endpoint")
-    sandbox = Sandbox(args.engine, args.image, args.timeout) if executable else None
+    sandbox = Sandbox(args.engine, args.image, min(timeout, 600)) if executable else None
     if args.agent:
         adapter = Script(args.agent, sandbox)
     elif args.endpoint:
-        adapter = Chat(args.endpoint, args.model, args.timeout, args.rates)
+        adapter = Chat(args.endpoint, args.model, timeout, args.rates)
+    elif args.claude:
+        adapter = ClaudeCode(args.claude, timeout, args.effort)
     else:
         adapter = Imported(args.submission)
     result = run_suite(
@@ -103,8 +161,8 @@ def run(args):
         adapter,
         sandbox=sandbox,
         repeat=args.repeat,
-        rule=rule,
-        target=args.target,
+        fix=fix,
+        jobs=args.jobs,
     )
     if not args.no_save:
         record(result)
@@ -116,10 +174,7 @@ def run(args):
         return 2
     # A paired experiment can legitimately start with a failing baseline.
     return int(
-        any(
-            t["status"] == "fail" and (not args.compare_rule or t["variant"] == "proposed")
-            for t in result["trials"]
-        )
+        any(t["status"] == "fail" and (not fix or t["variant"] == "proposed") for t in result["trials"])
     )
 
 
@@ -137,7 +192,13 @@ def mcp(args):
     from .mcp_server import serve_stdio
 
     serve_stdio(
-        suite=args.suite, agent=args.agent, engine=args.engine, image=args.image, timeout=args.timeout
+        suite=args.suite,
+        agent=args.agent,
+        engine=args.engine,
+        image=args.image,
+        timeout=args.timeout or 30,
+        analyst=args.analyst,
+        analyst_model=args.analyst_model,
     )
 
 
@@ -148,8 +209,9 @@ def parser():
     sub = ap.add_subparsers(dest="cmd", required=True)
     categories = [c.value for c in Category]
     for name, handler, help_text in [
-        ("report", inspect_archive, "rank signals by affected sessions"),
-        ("suggest", inspect_archive, "preview evidence-linked instructions"),
+        ("report", report, "rank signals by affected sessions"),
+        ("suggest", suggest_fixes, "find instructions that caused failures and edit them"),
+        ("fixes", fixes, "inspect saved fixes and their replay results"),
         ("extract", extract, "turn a session into a private task draft"),
         ("run", run, "score a task or a directory of tasks"),
         ("runs", runs, "inspect saved run summaries or one run"),
@@ -157,35 +219,87 @@ def parser():
     ]:
         p = sub.add_parser(name, help=help_text)
         p.set_defaults(func=handler)
-        if name in {"run", "report", "runs"}:
+        if name in {"run", "report", "runs", "suggest", "fixes"}:
             p.add_argument("--json", action="store_true")
-        if name in {"report", "runs"}:
+        if name in {"report", "runs", "fixes"}:
             p.add_argument("--limit", type=positive, default=20, help="maximum results to display")
         if name in {"report", "suggest"}:
             p.add_argument("--source")
             p.add_argument("--project", help="exact indexed project")
-            p.add_argument("--category", choices=categories)
             p.add_argument("--recent", type=positive, help="scan only N most recently updated sessions")
-        if name in {"extract", "suggest"}:
-            p.add_argument("--repo", type=Path, default=Path.cwd() if name == "extract" else None)
+            models = p.add_mutually_exclusive_group()
+            models.add_argument(
+                "--use-model",
+                action="append",
+                metavar="MODEL",
+                help="replace the default scope (each family's most used and newest model)",
+            )
+            models.add_argument("--all-models", action="store_true", help="include every model")
+        if name in {"suggest", "mcp"}:
+            p.add_argument(
+                "--analyst",
+                metavar="claude|URL",
+                help="send masked excerpts to Claude Code or a chat completions URL",
+            )
+            p.add_argument("--analyst-model", help="default: your most used Claude model")
         if name in {"run", "mcp"}:
             p.add_argument("--engine", choices=["docker", "podman"])
             p.add_argument(
                 "--image", default=DEFAULT_IMAGE, help="trusted local image containing python3"
             )
             p.add_argument(
-                "--timeout", type=positive, default=30, help="seconds per solver or check (max 600)"
+                "--timeout",
+                type=positive,
+                help="seconds per solver or check (default 30, or 600 for --claude)",
             )
-        if name == "suggest":
-            p.add_argument("--target", choices=[*TARGETS, "agents", "all"], default="all")
+        if name == "report":
+            p.add_argument("--category", choices=categories)
+        elif name == "suggest":
             p.add_argument(
-                "--minimum", type=positive, default=1, help="minimum distinct affected sessions"
+                "--dry-run", action="store_true", help="estimate tokens without sending anything"
             )
+            p.add_argument(
+                "--usage-limit",
+                type=percent,
+                metavar="PERCENT",
+                help="stop before using more than this share of your weekly plan allowance",
+            )
+            p.add_argument("--limit", type=positive, metavar="CASES", help="read at most N cases")
+            p.add_argument(
+                "--patience",
+                type=positive,
+                default=PATIENCE,
+                help="stop after N cases in a row without a usable fix",
+            )
+            p.add_argument("--rates", nargs=2, type=float, metavar=("INPUT", "OUTPUT"))
+            p.add_argument("--no-save", action="store_true")
         elif name == "extract":
             p.add_argument("session_id")
             p.add_argument("--seq", type=int, help="prompt or signal sequence number")
             p.add_argument("-o", "--output", type=Path)
+            p.add_argument("--repo", type=Path, default=Path.cwd())
             p.add_argument("--rev", default="HEAD")
+            p.add_argument(
+                "--home",
+                action="append",
+                default=[],
+                metavar="PATH",
+                help="copy this instruction file from your home, such as .claude/CLAUDE.md",
+            )
+            p.add_argument(
+                "--require-call",
+                action="append",
+                default=[],
+                metavar="REGEX",
+                help="the agent must make a matching tool call",
+            )
+            p.add_argument(
+                "--forbid-call",
+                action="append",
+                default=[],
+                metavar="REGEX",
+                help="the agent must not make a matching tool call",
+            )
             p.add_argument(
                 "--file", action="append", default=[], help="include this committed text file"
             )
@@ -203,6 +317,11 @@ def parser():
             solver.add_argument("--agent", type=Path, help="Python adapter executed inside the sandbox")
             solver.add_argument("--submission", type=Path, help="grade one candidate JSON file")
             solver.add_argument("--endpoint", help="full OpenAI-compatible chat completions URL")
+            solver.add_argument(
+                "--claude", metavar="MODEL", help="Claude Code in a disposable home, using your login"
+            )
+            p.add_argument("--effort", choices=["low", "medium", "high", "xhigh", "max"])
+            p.add_argument("--jobs", type=positive, default=1, help="trials to run at the same time")
             p.add_argument("--model")
             p.add_argument(
                 "--allow-send",
@@ -218,13 +337,12 @@ def parser():
             )
             p.add_argument("--repeat", type=positive, default=1)
             p.add_argument(
-                "--compare-rule",
-                choices=categories,
-                help="pair baseline and proposed instruction trials",
+                "--fix",
+                metavar="ID|FILE",
+                help="pair trials with and without this instruction fix",
             )
-            p.add_argument("--target", choices=TARGETS, default="codex")
             p.add_argument("--no-save", action="store_true")
-        elif name == "runs":
+        elif name in {"runs", "fixes"}:
             p.add_argument("id", nargs="?")
         elif name == "mcp":
             p.add_argument(

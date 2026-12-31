@@ -9,6 +9,12 @@ from session_viewer.db import connect_writer
 from session_viewer.indexer import Indexer
 
 
+@pytest.fixture(autouse=True)
+def no_host_models(tmp_path_factory, monkeypatch):
+    """The developer's own Codex model list must not change what a test selects."""
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path_factory.mktemp("codex")))
+
+
 @pytest.fixture
 def env(tmp_path: Path):
     """An isolated archive + index."""

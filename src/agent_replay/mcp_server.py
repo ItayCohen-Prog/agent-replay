@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import closing
-from dataclasses import asdict
 from pathlib import Path
 from threading import Lock
 from typing import Annotated, Any
@@ -13,15 +14,19 @@ from mcp.types import ToolAnnotations
 from pydantic import Field
 
 from .adapters import Script
+from .diagnose import make_analyst, suggest
 from .evals import load_suite
-from .history import history, record
+from .history import history, record, saved_fixes
 from .index import Index
 from .mining import SignalCache, mine_index
+from .models import select_models
 from .runner import run_suite
 from .sandbox import DEFAULT_IMAGE, Sandbox
-from .suggestions import proposals
 from .taxonomy import FailureCategory
 
+# Some clients give up on a tool call after a minute.
+WAIT_SECONDS = 40
+Models = Annotated[list[str] | None, Field(max_length=20)]
 Limit = Annotated[int, Field(ge=1, le=50)]
 Recent = Annotated[int, Field(ge=1, le=2000)]
 Query = Annotated[str, Field(min_length=1, max_length=512)]
@@ -29,7 +34,14 @@ READ = ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=F
 
 
 def build_server(
-    *, suite: Path | None = None, agent: Path | None = None, engine=None, image=DEFAULT_IMAGE, timeout=30
+    *,
+    suite: Path | None = None,
+    agent: Path | None = None,
+    engine=None,
+    image=DEFAULT_IMAGE,
+    timeout=30,
+    analyst: str | None = None,
+    analyst_model: str | None = None,
 ):
     server = FastMCP(
         "agent-replay",
@@ -48,19 +60,28 @@ def build_server(
 
     @server.tool(annotations=READ)
     def failure_stats(
-        source: Query | None = None, project: Query | None = None, recent: Recent = 500
+        source: Query | None = None,
+        project: Query | None = None,
+        recent: Recent = 500,
+        models: Models = None,
+        all_models: bool = False,
     ) -> dict[str, Any]:
-        """Count distinct sessions and raw signals for the most recent matching sessions. Exact filters."""
+        """Count distinct sessions and raw signals for the most recent matching sessions. Exact filters.
+
+        By default this covers each model family's most used and newest model. The result says which
+        models were selected and why. Pass models or all_models to change the scope.
+        """
         with closing(Index.open()) as idx:
             report = mine_index(
-                idx, source=source, project=project, limit=recent, cache=cache, evidence=False
+                idx,
+                source=source,
+                project=project,
+                limit=recent,
+                cache=cache,
+                evidence=False,
+                selection=select_models(idx, use=models, all_models=all_models),
             )
-        return {
-            **report.summary(),
-            "read_only": True,
-            "recent": recent,
-            "suggestions": [asdict(item) for item in proposals(report)],
-        }
+        return {**report.summary(), "read_only": True, "recent": recent}
 
     @server.tool(annotations=READ)
     def list_failures(
@@ -69,8 +90,13 @@ def build_server(
         project: Query | None = None,
         recent: Recent = 500,
         limit: Limit = 10,
+        models: Models = None,
+        all_models: bool = False,
     ) -> dict[str, Any]:
-        """Find sessions and message sequence numbers for a signal. Does not include message bodies."""
+        """Find sessions and message sequence numbers for a signal. Does not include message bodies.
+
+        Uses the same default model scope as failure_stats.
+        """
         with closing(Index.open()) as idx:
             report = mine_index(
                 idx,
@@ -80,6 +106,7 @@ def build_server(
                 limit=recent,
                 cache=cache,
                 evidence=False,
+                selection=select_models(idx, use=models, all_models=all_models),
             )
         page = report.page(limit)
         for session in page["sessions"]:
@@ -100,6 +127,61 @@ def build_server(
                 run["trial_count"] = len(run["trials"])
                 run["trials"] = run["trials"][:50]
         return {"runs": results}
+
+    jobs: dict[tuple, Future] = {}
+    pool = ThreadPoolExecutor(1, thread_name_prefix="suggest")
+
+    def diagnose(source, project, recent, models, all_models, limit, sends):
+        with closing(Index.open()) as idx:
+            selection = select_models(idx, use=models, all_models=all_models)
+            reader = make_analyst(analyst, analyst_model, selection) if sends else None
+            return suggest(
+                idx, selection, reader, source=source, project=project, recent=recent, usage_limit=limit
+            )
+
+    @server.tool(
+        annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=True)
+    )
+    async def suggest_fixes(
+        source: Query | None = None,
+        project: Query | None = None,
+        recent: Annotated[int, Field(ge=1, le=20_000)] | None = None,
+        models: Models = None,
+        all_models: bool = False,
+        usage_limit_percent: Annotated[float, Field(gt=0, le=100)] | None = None,
+        dry_run: bool = False,
+    ) -> dict[str, Any]:
+        """Find instructions that caused bad agent behavior and propose edits to the causal text.
+
+        Sessions are filtered, deduplicated and clustered on this machine. Only a few masked excerpts
+        per cluster go to the analyst the operator configured. The result reports tokens spent, the
+        models in scope and why the run stopped. usage_limit_percent caps this call at a share of the
+        weekly plan allowance. dry_run only estimates. A long run returns status "running": call
+        again with the same arguments to collect it. Files are never edited.
+        """
+        sends = bool(analyst) and not dry_run
+        key = (source, project, recent, tuple(models or ()), all_models, usage_limit_percent, sends)
+        if key not in jobs:
+            jobs[key] = pool.submit(
+                diagnose, source, project, recent, models, all_models, usage_limit_percent, sends
+            )
+        waiting = asyncio.wrap_future(jobs[key])
+        done, _ = await asyncio.wait(
+            {asyncio.ensure_future(asyncio.shield(waiting))}, timeout=WAIT_SECONDS
+        )
+        if not done:
+            return {"status": "running", "next": "Call suggest_fixes again with the same arguments."}
+        result = jobs.pop(key).result()
+        if not analyst and not dry_run:
+            result["next"] = (
+                "The operator can enable fixes by starting the server with --analyst claude."
+            )
+        return {"status": "done", **result}
+
+    @server.tool(annotations=READ)
+    def list_fixes(limit: Limit = 10) -> dict[str, Any]:
+        """Read saved instruction fixes with their edits, evidence references and latest replay result."""
+        return {"fixes": saved_fixes(limit)}
 
     if bool(suite) != bool(agent):
         raise ValueError("MCP execution needs both --suite and --agent")

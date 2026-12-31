@@ -1,17 +1,20 @@
 """Read-only Replay views mounted under Session Viewer's existing host checks."""
 
 from contextlib import closing
-from dataclasses import asdict
 from pathlib import Path
+from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Query, Response
 
+from .diagnose import preview_fix
 from .evals import draft_fields
-from .history import history
+from .history import history, saved_fixes
 from .index import Index, IndexMissing
 from .mining import SignalCache, mine_index, session_page
-from .suggestions import proposals
+from .models import select_models
 from .taxonomy import CATEGORY_HELP, FailureCategory
+
+ModelNames = Annotated[list[str] | None, Query(max_length=20)]
 
 
 def replay_router(db_path: Path) -> APIRouter:
@@ -29,13 +32,21 @@ def replay_router(db_path: Path) -> APIRouter:
         source: str | None = None,
         project: str | None = None,
         category: FailureCategory | None = None,
+        model: ModelNames = None,
+        all_models: bool = False,
         recent: int = Query(500, ge=1, le=2000),
         limit: int = Query(20, ge=1, le=50),
         offset: int = Query(0, ge=0),
     ):
         with closing(open_index()) as idx:
             full = mine_index(
-                idx, source=source, project=project, limit=recent, cache=cache, evidence=False
+                idx,
+                source=source,
+                project=project,
+                limit=recent,
+                cache=cache,
+                evidence=False,
+                selection=select_models(idx, use=model, all_models=all_models),
             )
             full.load_evidence(idx, limit=limit, offset=offset, category=category, hits_per_session=12)
             sources = [
@@ -48,8 +59,8 @@ def replay_router(db_path: Path) -> APIRouter:
             **full.page(limit, offset, category),
             "sources": sources,
             "signals": [
-                {**asdict(p), "description": CATEGORY_HELP[FailureCategory(p.category)]}
-                for p in proposals(full)
+                {"category": key, "sessions": n, "description": CATEGORY_HELP[FailureCategory(key)]}
+                for key, n in full.by_category.items()
             ],
         }
 
@@ -79,6 +90,11 @@ def replay_router(db_path: Path) -> APIRouter:
                 raise HTTPException(404, "Session unavailable") from None
             except ValueError:
                 raise HTTPException(422, "Select a turn with a replayable prompt.") from None
+
+    @router.get("/fixes")
+    def fixes(response: Response, limit: int = Query(50, ge=1, le=100)):
+        response.headers["Cache-Control"] = "no-store"
+        return {"fixes": [preview_fix(item) for item in saved_fixes(limit, index=db_path)]}
 
     @router.get("/runs")
     def runs(limit: int = Query(25, ge=1, le=100)):

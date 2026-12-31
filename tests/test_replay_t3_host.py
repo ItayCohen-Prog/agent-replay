@@ -192,7 +192,14 @@ def test_t3_thread_discovers_and_calls_replay(host, model):
         )
     )
     assert (thread["status"], thread["reply"]) == ("completed", "done")
-    assert model.offered == {"failure_stats", "list_failures", "eval_runs", "search_sessions"}
+    assert model.offered == {
+        "failure_stats",
+        "list_failures",
+        "suggest_fixes",
+        "list_fixes",
+        "eval_runs",
+        "search_sessions",
+    }
     text = model.result if isinstance(model.result, str) else model.result[0]["text"]
     stats = json.loads(text)
     assert stats["sessions_scanned"] == 4 and stats["read_only"] is True

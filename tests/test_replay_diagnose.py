@@ -1,0 +1,202 @@
+import json
+
+import pytest
+from replay_corpus import GATE, SCOPE, ScriptedAnalyst, build
+
+from agent_replay.diagnose import BATCH, Cache, current_leads, diagnose, render, suggest
+from agent_replay.history import saved_fixes
+from agent_replay.incidents import triage
+from agent_replay.index import Index
+from agent_replay.models import select_models
+from agent_replay.sandbox import ExecutionError
+
+
+@pytest.fixture
+def found(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENT_REPLAY_HOME", str(tmp_path / "private"))
+    idx = Index.open(build(tmp_path))
+    return idx, triage(idx, select_models(idx, available=[]))
+
+
+def test_every_planted_cause_is_found_from_a_small_share_of_the_archive(found, tmp_path):
+    idx, local = found
+    analyst = ScriptedAnalyst()
+    done = diagnose(local, idx, analyst)
+    assert {f.edits[0].old for f in done.fixes} == {GATE, SCOPE}
+    assert all(f.edits[0].path.endswith("shop/AGENTS.md") for f in done.fixes)
+    sent = "".join(analyst.prompts)
+    # Quiet sessions, tool noise, old models and rules that already changed never leave the machine.
+    for private in ("helper number", "slow query", "footer", "Friday"):
+        assert private not in sent
+    assert done.dropped["tool_noise_only"] == 1 and done.dropped["rule_already_changed"] == 1
+    assert done.examined <= 4 and done.usage.calls == 1
+    gate = next(f for f in done.fixes if f.edits[0].old == GATE)
+    assert gate.incidents == 4 and {e.session_id for e in gate.evidence} <= {
+        f"claude:gate-{i}" for i in range(4)
+    }
+    assert (tmp_path / "shop/AGENTS.md").read_text().count(GATE) == 1
+
+
+def test_estimate_sends_nothing_and_brackets_the_prompt(found):
+    idx, local = found
+    done = diagnose(local, idx, None)
+    assert done.usage.calls == 0 and done.stopped == "estimate only"
+    analyst = ScriptedAnalyst()
+    diagnose(local, idx, analyst)
+    assert done.estimate["maximum_tokens"] >= len(analyst.prompts[0]) // 4
+
+
+def test_a_second_run_reuses_answers(found, tmp_path):
+    idx, local = found
+    cache = Cache(tmp_path / "runs.db")
+    first = diagnose(local, idx, ScriptedAnalyst(), cache=cache)
+    again = ScriptedAnalyst()
+    second = diagnose(local, idx, again, cache=cache)
+    assert again.prompts == [] and second.reused == first.examined
+    assert [f.id for f in second.fixes] == [f.id for f in first.fixes]
+
+
+class Endless:
+    """Many distinct cases with no finding."""
+
+    name = "endless"
+
+    def __init__(self, weekly=None, step=0.0):
+        self.weekly, self.step, self.calls = weekly, step, 0
+
+    def ask(self, prompt):
+        from types import SimpleNamespace
+
+        self.calls += 1
+        if self.weekly is not None:
+            self.weekly += self.step
+        return SimpleNamespace(
+            text='{"findings":[]}',
+            input_tokens=1000,
+            cached_tokens=0,
+            output_tokens=10,
+            cost_usd=None,
+            weekly_used=self.weekly,
+        )
+
+
+@pytest.fixture
+def many(found, monkeypatch):
+    idx, local = found
+    leads, dropped = current_leads(local, idx)
+    from dataclasses import replace
+
+    from agent_replay import diagnose as module
+    from agent_replay.incidents import Cluster
+
+    def copy(i):
+        base = leads[0].cluster.incidents[0]
+        item = replace(base, session_id=f"s{i}", request=f"request {i}", rules=[])
+        return replace(leads[0], cluster=Cluster([item]), rules=[])
+
+    monkeypatch.setattr(module, "current_leads", lambda *_: ([copy(i) for i in range(60)], dropped))
+    return idx, local
+
+
+def test_reading_stops_when_new_cases_stop_paying_off(many):
+    idx, local = many
+    analyst = Endless()
+    done = diagnose(local, idx, analyst, patience=12)
+    assert done.examined == 12 and analyst.calls == 12 // BATCH
+    assert "12 cases in a row" in done.stopped
+
+
+def test_a_usage_limit_is_optional_and_stops_early(many):
+    idx, local = many
+    free = Endless(weekly=0.10, step=0.01)
+    assert diagnose(local, idx, free, patience=999).examined == 60
+    capped = Endless(weekly=0.10, step=0.01)
+    done = diagnose(local, idx, capped, patience=999, usage_limit=5)
+    assert capped.calls == 5 and "usage limit of 5%" in done.stopped
+    assert 100 * (done.usage.weekly_after - done.usage.weekly_before) < 5
+    blind = Endless()
+    assert "cannot be checked" in diagnose(local, idx, blind, usage_limit=5).stopped and blind.calls == 1
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        ({"old": "- Ask the user before deploys."}, "does not quote"),
+        ({"new": GATE + " Be careful."}, "nobody can check"),
+        ({"rule": "R99"}, "names no candidate rule"),
+        ({"expected": None, "root_cause": None, "new": ""}, None),
+        ({"cause": "missing", "old": "", "new": "- When a test fails, print its log first."}, None),
+    ],
+)
+def test_unusable_findings_are_explained(found, change, reason, monkeypatch):
+    idx, local = found
+    analyst = ScriptedAnalyst()
+    monkeypatch.setattr(analyst, "answers", {GATE: {**analyst.answers[GATE], **change}})
+    done = diagnose(local, idx, analyst)
+    if reason:
+        assert not done.fixes and reason in done.rejected[0]["reason"]
+    else:
+        assert len(done.fixes) == 1
+
+
+def test_a_malformed_reply_is_retried_then_left_for_another_run(found, tmp_path):
+    idx, local = found
+    cache = Cache(tmp_path / "runs.db")
+    analyst = ScriptedAnalyst()
+    reply = analyst.ask
+    analyst.ask = lambda prompt: setattr(r := reply(prompt), "text", '{"findings":[{"a":"b"c"}]}') or r
+    done = diagnose(local, idx, analyst, cache=cache)
+    assert done.usage.calls == 2 and done.unread and not done.fixes
+    assert len(diagnose(local, idx, ScriptedAnalyst(), cache=cache).fixes) == 2
+
+
+def test_a_later_provider_error_keeps_paid_results(many):
+    idx, local = many
+
+    class Fails(Endless):
+        def ask(self, prompt):
+            if self.calls == 2:
+                raise ExecutionError("provider returned HTTP 529")
+            return super().ask(prompt)
+
+    done = diagnose(local, idx, Fails())
+    assert done.examined == 2 * BATCH and "HTTP 529" in done.stopped
+
+    class Down:
+        name = "down"
+
+        def ask(self, prompt):
+            raise ExecutionError("provider connection or transport error")
+
+    with pytest.raises(ExecutionError):
+        diagnose(local, idx, Down())
+
+
+def test_the_same_new_rule_from_two_batches_is_merged():
+    from agent_replay.diagnose import _same_addition
+    from agent_replay.fixes import Edit, Fix
+
+    def fix(text):
+        edit = Edit(path="~/AGENTS.md", new=text)
+        return Fix(title="t", cause="missing", root_cause="r", expected="e", edits=[edit])
+
+    phone = fix("- The user's phone is approved for testing. Install test builds on it without asking.")
+    again = fix(
+        "- **Test device:** install and run test builds on the user's phone without asking first."
+    )
+    other = fix("- When a review finishes, post a short summary and wait for the word merge.")
+    assert _same_addition(phone, again) and not _same_addition(phone, other)
+
+
+def test_suggest_reports_scope_tokens_and_saves_fixes(found, tmp_path):
+    idx, _ = found
+    result = suggest(idx, select_models(idx, available=[]), ScriptedAnalyst())
+    json.dumps(result)
+    assert [c["model"] for c in result["models"]["selected"]] == ["claude-opus-5-5"]
+    assert result["local"]["sessions_scanned_locally"] == 38
+    usage = result["model"]["usage"]
+    assert usage["total_tokens"] == usage["input_tokens"] + usage["output_tokens"] > 0
+    text = render(result)
+    assert "38 sessions on this machine" in text and f"-{GATE}" in text and "Not replayed yet" in text
+    assert {f["id"] for f in saved_fixes()} == {f["id"] for f in result["fixes"]}
+    assert "Nothing has been sent" in render(suggest(idx, select_models(idx, available=[]), None))

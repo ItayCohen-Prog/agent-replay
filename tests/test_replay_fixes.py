@@ -1,0 +1,91 @@
+import pytest
+from pydantic import ValidationError
+
+from agent_replay.fixes import Edit, Fix, apply_fix, load_fix, problems, render_diff
+
+RULE = "- Ask the user before every deploy."
+
+
+def fix(old=RULE, new="", cause="instruction", path="~/work/shop/AGENTS.md"):
+    return Fix(
+        title="t", cause=cause, root_cause="r", expected="e", edits=[Edit(path=path, old=old, new=new)]
+    )
+
+
+@pytest.mark.parametrize(
+    "good",
+    [
+        fix(new="- Ask the user before a production deploy. A request to ship covers staging."),
+        fix(new=""),
+        fix(new=RULE + " A task that names the deploy counts as that approval."),
+        fix(old="", new="- When a test fails twice, print its log before editing.", cause="missing"),
+    ],
+)
+def test_edits_to_the_cause_are_accepted(good):
+    assert problems(good) == []
+
+
+@pytest.mark.parametrize(
+    ("bad", "reason"),
+    [
+        (fix(new=RULE.replace("the user", "the  user")), "does not change"),
+        (fix(old="", new="- Do not ask when the user said to ship."), "leaves the rule"),
+        (fix(new=RULE + " This rule matters a lot to everyone here."), "keeps the causal rule"),
+        (fix(new="- Be careful with deploys."), "nobody can check"),
+        (fix(new="- Remember to ask before a production deploy."), "nobody can check"),
+        (fix(new="- Deploy to staging. Use good judgment."), "nobody can check"),
+        (fix(old="", new="- Be nice.", cause="missing"), "no trigger"),
+        (
+            fix(new="- Ask before a production deploy. " + "More detail about it here. " * 40),
+            "more text",
+        ),
+    ],
+)
+def test_surface_level_fixes_are_rejected(bad, reason):
+    assert reason in "; ".join(problems(bad))
+
+
+def test_vague_words_already_in_the_rule_do_not_block_its_fix():
+    old = "- Make sure to ask the user before every deploy."
+    assert (
+        problems(fix(old=old, new="- Make sure to ask the user before a production deploy only.")) == []
+    )
+
+
+def test_apply_changes_only_the_matching_copy():
+    files = {"AGENTS.md": f"# Shop\n\n{RULE}\n", "docs/AGENTS.md": "other"}
+    home = {".agents/AGENTS.md": f"# Me\n\n{RULE}\n"}
+    project, personal = apply_fix(fix(new="- Ask before production."), files, home)
+    assert "production" in project["AGENTS.md"] and personal == home and RULE in files["AGENTS.md"]
+    project, personal = apply_fix(fix(path="~/.agents/AGENTS.md"), files, home)
+    assert personal == {".agents/AGENTS.md": "# Me\n\n"} and project == files
+    _, personal = apply_fix(
+        fix(old="", new="- When asked twice, stop.", cause="missing", path="~/.agents/AGENTS.md"),
+        files,
+        home,
+    )
+    assert personal[".agents/AGENTS.md"].endswith(f"{RULE}\n\n- When asked twice, stop.\n")
+
+
+def test_apply_refuses_missing_or_ambiguous_text():
+    with pytest.raises(ValueError, match="does not include"):
+        apply_fix(fix(), {"README.md": RULE}, {})
+    with pytest.raises(ValueError, match="exactly once"):
+        apply_fix(fix(), {"AGENTS.md": RULE + "\n" + RULE}, {})
+
+
+def test_diff_and_files_round_trip(tmp_path):
+    path = tmp_path / "AGENTS.md"
+    path.write_text(f"# Shop\n\n{RULE}\n- Keep cents.\n")
+    good = fix(new="- Ask before a production deploy.", path=str(path))
+    diff = render_diff(good)
+    assert f"-{RULE}\n+- Ask before a production deploy.\n" in diff and " - Keep cents." in diff
+    assert path.read_text().count(RULE) == 1
+    saved = tmp_path / "fix.json"
+    saved.write_text(good.model_dump_json())
+    assert load_fix(saved) == good and load_fix(saved).id == good.id
+    saved.write_text(fix(new="- Be careful.").model_dump_json())
+    with pytest.raises(ValueError, match="nobody can check"):
+        load_fix(saved)
+    with pytest.raises(ValidationError):
+        Fix.model_validate({**good.model_dump(), "command": "rm"})

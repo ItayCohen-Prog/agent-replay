@@ -1,16 +1,20 @@
 import json
-from pathlib import Path
 
 import pytest
-from replay_index import FIXTURE_SESSIONS, write_index
 
 from agent_replay.evals import ContainsGrader, EvalTask, FileGrader, Submission
+from agent_replay.fixes import Edit, Fix
 from agent_replay.history import history, record
-from agent_replay.index import Index
-from agent_replay.mining import mine_index
 from agent_replay.runner import Trial, run_suite, summarize
-from agent_replay.suggestions import RULES, proposed_file, suggest_config
 from agent_replay.taxonomy import FailureCategory as Category
+
+FIX = Fix(
+    title="Add a trigger",
+    cause="missing",
+    root_cause="No rule covers this.",
+    expected="It improves.",
+    edits=[Edit(path="AGENTS.md", new="- When a test fails, print its log before editing.")],
+)
 
 
 class Fixture:
@@ -21,7 +25,7 @@ class Fixture:
         assert "hidden answer" not in prompt
         if prompt == "timeout":
             raise TimeoutError("deadline")
-        if ("AGENTS.md" in files) == (prompt == "improve"):
+        if ("print its log" in files["AGENTS.md"]) == (prompt == "improve"):
             return Submission(output="hidden answer", files={"a": "correct"}, cost_usd=0)
         return Submission(output="wrong")
 
@@ -32,7 +36,7 @@ def task(name):
         id=name,
         prompt=name,
         categories=[Category.TEST_FAILURE],
-        files={"a": "initial"},
+        files={"a": "initial", "AGENTS.md": "# Rules\n"},
         checks=[ContainsGrader(needles=["Hidden Answer"]), FileGrader(path="a", equals="correct")],
     )
 
@@ -41,38 +45,35 @@ def test_pairs_and_ledger(tmp_path, monkeypatch):
     monkeypatch.setenv("AGENT_REPLAY_HOME", str(tmp_path / "private"))
     assert history() == [] and not list(tmp_path.iterdir())
     tasks = [task("improve"), task("regress"), task("timeout")]
-    result = run_suite(tasks, Fixture(), repeat=2, rule=Category.TEST_FAILURE)
-    assert result["comparison"] == dict(improved=2, regressed=2, ungraded=2, unchanged=0)
+    result = run_suite(tasks, Fixture(), repeat=2, fix=FIX)
+    assert result["comparison"] == dict(improved=2, regressed=2, ungraded=2, unchanged=0, p_value=1.0)
+    assert result["fix"] == {"id": FIX.id, "title": "Add a trigger", "paths": ["AGENTS.md"]}
     assert result["summary"]["baseline"]["success_rate"] == 0.5
     assert result["summary"]["proposed"]["timeout"] == 2
-    assert tasks[0].files == {"a": "initial"}
+    assert tasks[0].files == {"a": "initial", "AGENTS.md": "# Rules\n"}
     assert result["trials"][2]["variant"] == "proposed"
     assert "hidden answer" not in json.dumps(result)
     record(result)
     assert history(run_id=result["id"]) == [result]
     assert "trials" not in history()[0]
     assert history(run_id="invalid") == []
-    with pytest.raises(ValueError, match="tagged"):
-        run_suite(tasks, Fixture(), rule=Category.API_ERROR)
+    with pytest.raises(ValueError, match="improve: the task does not include AGENTS.md"):
+        run_suite([task("improve").model_copy(update={"files": {}})], Fixture(), fix=FIX)
+
+
+def test_parallel_trials_keep_their_order_and_pairs():
+    tasks = [task("improve"), task("regress")]
+    one, many = (run_suite(tasks, Fixture(), repeat=6, fix=FIX, jobs=n) for n in (1, 6))
+    key = [(t["task_id"], t["attempt"], t["variant"], t["status"]) for t in one["trials"]]
+    assert key == [(t["task_id"], t["attempt"], t["variant"], t["status"]) for t in many["trials"]]
+    assert many["by_task"]["improve"] == {"baseline": "0/6", "proposed": "6/6"}
+    assert run_suite([tasks[0]], Fixture(), repeat=6, fix=FIX)["comparison"]["p_value"] == 0.03125
 
 
 def test_unknown_and_zero_cost_are_distinct():
     assert summarize([Trial("x", 1, "baseline")])["success_rate"] is None
     assert summarize([Trial("x", 1, "baseline")])["known_cost_usd"] is None
     assert summarize([Trial("x", 1, "baseline", cost_usd=0)])["known_cost_usd"] == 0
-
-
-def test_suggestions_preview_only(tmp_path: Path):
-    idx = Index.open(write_index(tmp_path / "index.db", FIXTURE_SESSIONS))
-    report = mine_index(idx, category="test_failure")
-    diff = suggest_config(report, "codex", repo=tmp_path)
-    assert "codex:fixture-tests #2" in diff and "+++ b/AGENTS.md" in diff
-    path = tmp_path / "AGENTS.md"
-    assert not path.exists()
-    path.write_text(RULES[Category.TEST_FAILURE])
-    assert "already present" in suggest_config(report, "codex", repo=tmp_path)
-    assert "No recurring" in suggest_config(report, minimum=2)
-    assert "alwaysApply: true" in proposed_file("proposal.mdc", "", [Category.TEST_FAILURE])
 
 
 def test_fingerprint_and_solver_see_same_workspace_order(monkeypatch):
@@ -89,59 +90,12 @@ def test_fingerprint_and_solver_see_same_workspace_order(monkeypatch):
     monkeypatch.setattr(Chat, "_request", send)
     adapter = Chat("http://localhost:1234", "fixture", 5)
     first = task("fixture")
-    first.files = {"z": "last", "a": "initial"}
+    first.files = {"z": "last", "a": "initial", "AGENTS.md": ""}
     second = first.model_copy(update={"files": dict(reversed(first.files.items()))})
-    results = [run_suite([case], adapter, rule=Category.TEST_FAILURE) for case in (first, second)]
+    results = [run_suite([case], adapter, fix=FIX) for case in (first, second)]
     assert results[0]["tasks"] == results[1]["tasks"]
     assert payloads[:2] == payloads[2:]
     assert list(json.loads(payloads[1])["files"]) == ["AGENTS.md", "a", "z"]
-
-
-def test_mixed_suite_ignores_unrelated_runtime_requirements(tmp_path, monkeypatch, capsys):
-    from agent_replay.adapters import Chat
-    from agent_replay.cli import main
-    from agent_replay.evals import PythonGrader, save_task
-
-    selected = task("improve")
-    unrelated = task("untagged")
-    unrelated.categories = [Category.MISSING_PATH]
-    unrelated.checks = [PythonGrader(code="assert False")]
-    for case in [selected, unrelated]:
-        save_task(case, tmp_path / (case.id + ".json"))
-    assert (
-        run_suite([selected, unrelated], Fixture(), rule=Category.TEST_FAILURE)["comparison"]["improved"]
-        == 1
-    )
-    with pytest.raises(ValueError, match="require a sandbox"):
-        run_suite([selected, unrelated], Fixture(), rule=Category.MISSING_PATH)
-    monkeypatch.setenv("PATH", str(tmp_path))
-    requests = []
-
-    def exchange(self, headers, body):
-        requests.append(body)
-        return json.dumps(
-            {"choices": [{"message": {"content": '{"output":"hidden answer","files":{"a":"correct"}}'}}]}
-        )
-
-    monkeypatch.setattr(Chat, "_request", exchange)
-    status = main(
-        [
-            "run",
-            str(tmp_path),
-            "--compare-rule",
-            "test_failure",
-            "--endpoint",
-            "http://localhost:1234",
-            "--model",
-            "local",
-            "--allow-send",
-            "--json",
-            "--no-save",
-        ]
-    )
-    assert status == 0 and len(requests) == 2
-    result = json.loads(capsys.readouterr().out)
-    assert list(result["tasks"]) == ["improve"] and result["engine"] is None
 
 
 def test_first_failure_cannot_be_overwritten_by_later_verifier_errors():
@@ -161,7 +115,7 @@ def test_first_failure_cannot_be_overwritten_by_later_verifier_errors():
     pair = task("improve")
     pair.checks = [pair.checks[1], PythonGrader(code="assert True")]
     verifier = Verifier()
-    run = run_suite([pair], Fixture(), sandbox=verifier, rule=Category.TEST_FAILURE)
+    run = run_suite([pair], Fixture(), sandbox=verifier, fix=FIX)
     assert verifier.calls == 1
     assert run["comparison"]["improved"] == 1
     assert run["trials"][0]["detail"] == "Failed #1 file"

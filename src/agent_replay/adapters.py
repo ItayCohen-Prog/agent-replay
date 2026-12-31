@@ -13,6 +13,7 @@ from typing import Protocol
 import httpx
 from pydantic import ValidationError
 
+from .agents import Reply
 from .evals import MAX_BYTES, Submission, read_bytes
 from .sandbox import ExecutionError, Sandbox
 
@@ -123,18 +124,16 @@ class Chat:
             raise ExecutionError("invalid provider transport response")
         return raw
 
-    def solve(self, prompt, files):
+    def _complete(self, system: str, content: str) -> tuple[object, InvalidAnswer]:
+        """Return the model's message with metrics taken only from provider counters."""
         headers = {}
         if key := os.environ.get("AGENT_REPLAY_API_KEY"):
             headers["Authorization"] = f"Bearer {key}"
         body = {
             "model": self.name,
             "messages": [
-                {"role": "system", "content": _SYSTEM},
-                {
-                    "role": "user",
-                    "content": json.dumps({"prompt": prompt, "files": files}, ensure_ascii=False),
-                },
+                {"role": "system", "content": system},
+                {"role": "user", "content": content},
             ],
             "response_format": {"type": "json_object"},
         }
@@ -172,9 +171,26 @@ class Chat:
             RecursionError,
         ):
             raise ExecutionError("invalid provider response or connection error") from None
+        return message.get("content"), metrics
 
+    def ask(self, system: str, prompt: str) -> Reply:
+        text, metrics = self._complete(system, prompt)
+        return Reply(
+            text if isinstance(text, str) else "",
+            [],
+            metrics.served_model,
+            metrics.input_tokens or 0,
+            0,
+            metrics.output_tokens or 0,
+            metrics.cost_usd,
+        )
+
+    def solve(self, prompt, files):
+        content, metrics = self._complete(
+            _SYSTEM, json.dumps({"prompt": prompt, "files": files}, ensure_ascii=False)
+        )
         try:
-            payload = json.loads(message.get("content"))
+            payload = json.loads(content)
             if not isinstance(payload, dict):
                 raise ValueError
             return Submission(

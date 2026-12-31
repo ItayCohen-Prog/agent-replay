@@ -3,18 +3,28 @@
 from __future__ import annotations
 
 import json
+import math
 import statistics
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 
 from .adapters import Adapter, Imported, InvalidAnswer
-from .evals import ContainsGrader, EvalTask, FileGrader, PythonGrader, Submission, validate_tree
+from .evals import (
+    AnswerGrader,
+    ContainsGrader,
+    EvalTask,
+    FileGrader,
+    PythonGrader,
+    Submission,
+    ToolGrader,
+    validate_tree,
+)
+from .fixes import Fix, apply_fix
 from .index import excerpt
 from .sandbox import ExecutionError, Sandbox
-from .suggestions import RULES, TARGETS, proposed_file
-from .taxonomy import FailureCategory
 
 
 @dataclass
@@ -27,7 +37,9 @@ class Trial:
     cost_usd: float | None = None
     served_model: str | None = None
     input_tokens: int | None = None
+    cached_tokens: int | None = None
     output_tokens: int | None = None
+    tool_calls: int | None = None
     elapsed_ms: int = 0
     passed_checks: int = 0
     detail: str = ""
@@ -51,6 +63,12 @@ def _grade(
             ok = all(n.casefold() in answer for n in check.needles)
         elif isinstance(check, FileGrader):
             ok = workspace.get(check.path) == check.equals
+        elif isinstance(check, AnswerGrader):
+            ok = check.passes(submission.output)
+        elif isinstance(check, ToolGrader):
+            if submission.trace is None:
+                raise ExecutionError("a tool check needs a solver that records tool calls")
+            ok = check.passes(submission.trace)
         else:
             if not sandbox:
                 raise ExecutionError("a Python check requires a container runtime")
@@ -81,12 +99,13 @@ def _grade(
     trial.status, trial.detail = "pass", "All checks passed"
 
 
-def _trial(task, attempt, variant, files, adapter, sandbox) -> Trial:
+def _trial(task, attempt, variant, files, home, adapter, sandbox) -> Trial:
     trial = Trial(task.id, attempt, variant)
     start = time.monotonic()
     try:
         # Match the canonical file order in EvalTask.fingerprint, in both arms.
-        answer = adapter.solve(task.prompt, dict(sorted(files.items())))
+        extra = {"home": dict(sorted(home.items()))} if home else {}
+        answer = adapter.solve(task.prompt, dict(sorted(files.items())), **extra)
         trial.latency_ms = (
             answer.latency_ms
             if isinstance(adapter, Imported)
@@ -95,7 +114,9 @@ def _trial(task, attempt, variant, files, adapter, sandbox) -> Trial:
         trial.cost_usd = answer.cost_usd
         trial.served_model = excerpt(answer.served_model) or None
         trial.input_tokens = answer.input_tokens
+        trial.cached_tokens = answer.cached_tokens
         trial.output_tokens = answer.output_tokens
+        trial.tool_calls = None if answer.trace is None else len(answer.trace)
         if isinstance(answer, InvalidAnswer):
             trial.status, trial.detail = "fail", "Invalid candidate JSON or workspace"
         else:
@@ -125,7 +146,20 @@ def summarize(trials: list[Trial]) -> dict:
         latency_samples=len(latencies),
         known_cost_usd=round(sum(costs), 10) if costs else None,
         cost_samples=len(costs),
+        input_tokens=sum(t.input_tokens or 0 for t in trials),
+        cached_tokens=sum(t.cached_tokens or 0 for t in trials),
+        output_tokens=sum(t.output_tokens or 0 for t in trials),
+        token_samples=sum(t.input_tokens is not None for t in trials),
     )
+
+
+def _sign_test(improved: int, regressed: int) -> float | None:
+    """Exact two-sided chance of a split at least this uneven if the fix did nothing."""
+    n = improved + regressed
+    if not n:
+        return None
+    tail = sum(math.comb(n, k) for k in range(max(improved, regressed), n + 1)) / 2**n
+    return min(1.0, 2 * tail)
 
 
 def _compare(trials):
@@ -145,12 +179,15 @@ def _compare(trials):
     return counts
 
 
-def select_tasks(tasks: list[EvalTask], rule: FailureCategory | None) -> list[EvalTask]:
-    if rule:
-        tasks = [task for task in tasks if rule in task.categories]
-        if not tasks:
-            raise ValueError("no tasks tagged with that signal")
-    return tasks
+def _by_task(trials: list[Trial]) -> dict:
+    """Passes per case, so one easy case cannot carry the average."""
+    table: dict[str, dict[str, str]] = {}
+    for trial in trials:
+        table.setdefault(trial.task_id, {}).setdefault(trial.variant, [0, 0])
+        cell = table[trial.task_id][trial.variant]
+        cell[0] += trial.status == "pass"
+        cell[1] += trial.status in {"pass", "fail"}
+    return {task: {v: f"{p}/{n}" for v, (p, n) in cells.items()} for task, cells in table.items()}
 
 
 def run_suite(
@@ -159,34 +196,41 @@ def run_suite(
     *,
     sandbox: Sandbox | None = None,
     repeat: int = 1,
-    rule: FailureCategory | None = None,
-    target: str = "codex",
+    fix: Fix | None = None,
+    jobs: int = 1,
 ) -> dict:
-    tasks = select_tasks(tasks, rule)
     if not tasks or not 1 <= repeat <= 50 or any(not t.checks for t in tasks):
         raise ValueError("supply reviewed tasks with checks and 1 to 50 trials")
-    if isinstance(adapter, Imported) and (len(tasks) != 1 or repeat != 1 or rule):
+    if not 1 <= jobs <= 16:
+        raise ValueError("run 1 to 16 trials at a time")
+    if isinstance(adapter, Imported) and (len(tasks) != 1 or repeat != 1 or fix):
         raise ValueError("an imported submission scores one task once")
+    if any(t.home for t in tasks) and not getattr(adapter, "uses_home", False):
+        raise ValueError("tasks with home files need --claude")
     if not sandbox and any(isinstance(c, PythonGrader) for t in tasks for c in t.checks):
         raise ValueError("Python checks require a sandbox")
     started = datetime.now(UTC).isoformat()
-    trials = []
-    path = TARGETS[target]
-    if rule:
-        for task in tasks:
-            existing = task.files.get(path, "")
-            if RULES[rule] in existing:
-                raise ValueError(f"{task.id} already contains the proposed rule")
-            validate_tree(task.files | {path: proposed_file(path, existing, [rule])})
+    plan = []
     for task in tasks:
-        variants = [("baseline", task.files)]
-        if rule:
-            new = proposed_file(path, task.files.get(path, ""), [rule])
-            variants.append(("proposed", task.files | {path: new}))
+        variants = [("baseline", task.files, task.home)]
+        if fix:
+            try:
+                variants.append(("proposed", *apply_fix(fix, task.files, task.home)))
+            except ValueError as error:
+                raise ValueError(f"{task.id}: {error}") from None
         for attempt in range(1, repeat + 1):
             # Alternate which variant runs first to reduce order effects.
-            for variant, files in variants if attempt % 2 else reversed(variants):
-                trials.append(_trial(task, attempt, variant, files, adapter, sandbox))
+            for variant, files, home in variants if attempt % 2 else reversed(variants):
+                plan.append((task, attempt, variant, files, home, adapter, sandbox))
+    if jobs == 1:
+        trials = [_trial(*item) for item in plan]
+    else:
+        with ThreadPoolExecutor(jobs) as pool:
+            trials = list(pool.map(lambda item: _trial(*item), plan))
+    comparison = None
+    if fix:
+        comparison = _compare(trials)
+        comparison["p_value"] = _sign_test(comparison["improved"], comparison["regressed"])
     return dict(
         id=uuid.uuid4().hex,
         started_at=started,
@@ -197,21 +241,22 @@ def run_suite(
         image=sandbox.image if sandbox else None,
         engine=sandbox.engine if sandbox else None,
         timeout=sandbox.timeout if sandbox else getattr(adapter, "timeout", None),
-        rule=rule.value if rule else None,
-        target=path if rule else None,
-        instruction=RULES[rule] if rule else None,
+        fix=dict(id=fix.id, title=fix.title, paths=[e.path for e in fix.edits]) if fix else None,
         summary={
             name: summarize([t for t in trials if t.variant == name])
             for name in ("baseline", "proposed")
-            if rule or name == "baseline"
+            if fix or name == "baseline"
         },
-        comparison=_compare(trials) if rule else None,
+        comparison=comparison,
+        by_task=_by_task(trials),
         trials=[asdict(t) for t in trials],
     )
 
 
 def render_run(run: dict) -> str:
     lines = [f"Run {run['id']} · {run['adapter']}"]
+    if fix := run.get("fix"):
+        lines.append(f"  Fix {fix['id']}  {fix['title']}")
     for name, s in run["summary"].items():
         rate = f"{s['success_rate']:.1%}" if s["graded"] else "n/a"
         latency = f"{s['median_latency_ms']:g} ms" if s["median_latency_ms"] is not None else "unknown"
@@ -220,8 +265,17 @@ def render_run(run: dict) -> str:
             f"  {name}  {s['pass']}/{s['graded']} passed ({rate})  {s['error']} errors  "
             f"{s['timeout']} timeouts  median {latency}  cost {cost} ({s['cost_samples']}/{s['trials']} known)"
         )
+        if s["token_samples"]:
+            lines.append(
+                f"    tokens  {s['input_tokens']:,} in ({s['cached_tokens']:,} cached)  "
+                f"{s['output_tokens']:,} out"
+            )
     if pairs := run.get("comparison"):
-        lines.append("  Paired trials  " + "  ".join(f"{n} {k}" for k, n in pairs.items()))
+        counts = "  ".join(f"{n} {k}" for k, n in pairs.items() if k != "p_value")
+        chance = pairs["p_value"]
+        lines.append(f"  Paired trials  {counts}" + (f"  p={chance:.2g}" if chance is not None else ""))
+        for task, cells in run["by_task"].items():
+            lines.append(f"    {task}  {cells['baseline']} → {cells['proposed']}")
     for trial in run.get("trials", []):
         if trial["status"] != "pass":
             lines.append(

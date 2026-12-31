@@ -9,6 +9,7 @@ from dataclasses import asdict, dataclass, field, replace
 from session_viewer.segmenter import is_prompt
 
 from .index import Index, diagnostic_text, excerpt
+from .models import Selection
 from .taxonomy import FailureCategory as Category
 
 _API = re.compile(
@@ -99,6 +100,7 @@ class FailureReport:
     by_category: dict[str, int]
     sessions: list[SessionFailures]
     hit_counts: dict[str, int] = field(default_factory=dict)
+    selection: Selection | None = None
 
     def summary(self) -> dict:
         return dict(
@@ -106,6 +108,7 @@ class FailureReport:
             sessions_with_failures=self.sessions_with_failures,
             by_category=self.by_category,
             hit_counts=self.hit_counts,
+            models=self.selection.describe() if self.selection else None,
         )
 
     def load_evidence(
@@ -302,8 +305,9 @@ def mine_index(
     limit=None,
     cache: SignalCache | None = None,
     evidence: bool = True,
+    selection: Selection | None = None,
 ) -> FailureReport:
-    rows = index.visible_sessions(source, project, limit)
+    rows = index.visible_sessions(source, project, limit, selection)
     sessions = []
     affected, totals = Counter(), Counter()
     for row in rows:
@@ -325,7 +329,7 @@ def mine_index(
             )
     sessions.sort(key=lambda s: -len(s.hits))
     report = FailureReport(
-        len(rows), len(sessions), dict(affected.most_common()), sessions, dict(totals)
+        len(rows), len(sessions), dict(affected.most_common()), sessions, dict(totals), selection
     )
     if evidence:
         report.load_evidence(index)

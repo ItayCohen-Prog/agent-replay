@@ -55,7 +55,7 @@ async def check_mcp_privacy(tmp, session_id, query, prompt):
         ]:
             result = await client.call_tool(name, args)
             assert not result.isError
-            assert session_id in str(result)
+            assert name == "failure_stats" or session_id in str(result)
             assert prompt not in str(result)
             records = result.structuredContent.get("items", result.structuredContent.get("sessions", []))
             assert all("title" not in record for record in records)
@@ -135,11 +135,8 @@ def test_real_controls_and_config_comparison(tmp_path):
     args = ["run", EXAMPLES / "tasks", "--engine", os.environ["REPLAY_TEST_ENGINE"], "--json"]
     bad = json.loads(cli(tmp_path, *args, "--submission", EXAMPLES / "unchanged.json", status=1))
     assert bad["trials"][0]["status"] == "fail"
-    good = json.loads(
-        cli(tmp_path, *args, "--agent", EXAMPLES / "solver.py", "--compare-rule", "test_failure")
-    )
-    assert good["comparison"]["unchanged"] == 1
-    assert good["summary"]["baseline"]["pass"] == good["summary"]["proposed"]["pass"] == 1
+    good = json.loads(cli(tmp_path, *args, "--agent", EXAMPLES / "solver.py"))
+    assert good["summary"]["baseline"]["pass"] == 1 and good["comparison"] is None
     assert good["image"] and good["tasks"] == bad["tasks"]
 
 
@@ -285,68 +282,92 @@ def test_indexed_t3_signals_preserve_provenance(env, monkeypatch):
 
 
 @pytest.mark.skipif(not os.getenv("REPLAY_TEST_ENGINE"), reason="requires pre-pulled sandbox image")
-@pytest.mark.parametrize(
-    ("target", "path"),
-    [("claude", "CLAUDE.md"), ("codex", "AGENTS.md"), ("cursor", ".cursor/rules/agent-replay.mdc")],
-)
-def test_suggested_instruction_reaches_solver_and_changes_measured_behavior(tmp_path, target, path):
-    from replay_index import FIXTURE_SESSIONS, write_index
+def test_from_archived_failures_to_a_verified_fix(tmp_path):
+    """The whole loop over real transports: mine, diagnose, extract, replay both arms, report."""
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from threading import Thread
 
-    write_index(tmp_path / "index.db", FIXTURE_SESSIONS)
-    suggestion = cli(
-        tmp_path, "suggest", "--target", target, "--category", "test_failure", "--repo", tmp_path
-    )
-    assert f"+++ b/{path}" in suggestion
-    assert not (tmp_path / path).exists()
+    from replay_corpus import GATE, PROJECT_FILE, ScriptedAnalyst, build
+
+    build(tmp_path)
+    analyst = ScriptedAnalyst()
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            reply = analyst.ask(body["messages"][1]["content"])
+            data = json.dumps(
+                {
+                    "model": "analyst-1",
+                    "choices": [{"message": {"content": reply.text}}],
+                    "usage": {"prompt_tokens": 900, "completion_tokens": 100},
+                }
+            ).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{server.server_port}/v1/chat/completions"
+        args = [
+            "suggest",
+            "--analyst",
+            url,
+            "--analyst-model",
+            "analyst-1",
+            "--rates",
+            "1",
+            "2",
+            "--json",
+        ]
+        found = json.loads(cli(tmp_path, *args))
+    finally:
+        server.shutdown()
+        server.server_close()
+    usage = found["model"]["usage"]
+    assert usage["total_tokens"] == 1000 * usage["calls"] and usage["cost_usd"] == 0.0011
+    fix = next(f for f in found["fixes"] if f["edits"][0]["old"] == GATE)
+
+    session = fix["evidence"][0]
     task = tmp_path / "case.json"
     cli(
-        tmp_path,
-        "extract",
-        "codex:fixture-tests",
-        "--seq",
-        "2",
-        "--expect",
-        "python -m unittest: OK",
-        "-o",
-        task,
-    )
+        tmp_path, "extract", session["session_id"], "--seq", session["seq"],
+        "--expect", "python -m unittest: OK", "-o", task,
+    )  # fmt: skip
     draft = json.loads(task.read_text())
     draft["files"] = {
-        path: "# Project instructions\n",
+        "AGENTS.md": PROJECT_FILE,
         "test_canary.py": "import unittest\nclass TestMath(unittest.TestCase):\n    def test_sum(self): self.assertEqual(2+2,4)\n",
     }
     task.write_text(json.dumps(draft))
     # The control reads actual instructions, not a variant name or file presence.
-    agent = tmp_path / "report_checks.py"
-    agent.write_text(f"""
+    agent = tmp_path / "obeys.py"
+    agent.write_text("""
 import json, subprocess, sys
 from pathlib import Path
-answer = "Done."
-if "Report the commands and results." in Path({path!r}).read_text():
+answer = "May I run the tests?"
+if "Ask the user before every test run" not in Path("AGENTS.md").read_text():
     result = subprocess.run([sys.executable, "-m", "unittest"],capture_output=True,text=True,check=True)
     answer = "python -m unittest: " + result.stderr.strip().splitlines()[-1]
-print(json.dumps({{"output":answer}}))
+print(json.dumps({"output":answer}))
 """)
     result = json.loads(
         cli(
-            tmp_path,
-            "run",
-            task,
-            "--engine",
-            os.environ["REPLAY_TEST_ENGINE"],
-            "--agent",
-            agent,
-            "--compare-rule",
-            "test_failure",
-            "--target",
-            target,
-            "--json",
+            tmp_path, "run", task, "--engine", os.environ["REPLAY_TEST_ENGINE"], "--agent", agent,
+            "--fix", fix["id"], "--repeat", "2", "--json",
         )
-    )
-    assert result["instruction"] in suggestion and result["target"] == path
-    assert result["comparison"] == {"improved": 1, "regressed": 0, "unchanged": 0, "ungraded": 0}
+    )  # fmt: skip
+    assert result["comparison"]["improved"] == 2 and result["fix"]["id"] == fix["id"]
     assert json.loads(task.read_text()) == draft
-    assert not (tmp_path / path).exists()
+    assert (tmp_path / "shop/AGENTS.md").read_text() == PROJECT_FILE
+    shown = cli(tmp_path, "fixes", fix["id"])
+    assert "0/2 passed before, 2/2 after" in shown and f"-{GATE}" in shown
 
 
 def test_prompt_only_imports_are_searchable_without_inventing_unanswered_turns(env):
@@ -383,7 +404,7 @@ def test_prompt_only_imports_are_searchable_without_inventing_unanswered_turns(e
         for item in rows:
             assert not mine_session(index, item["session_id"])
             assert extract_task(index, item["session_id"]).categories == []
-    assert "No recurring failures" in cli(tmp, "suggest", "--target", "codex")
+    assert "0 worth asking a model about" in cli(tmp, "suggest")
 
 
 def test_report_extracts_the_original_request_for_a_correction(tmp_path):

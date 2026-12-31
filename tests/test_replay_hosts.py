@@ -119,6 +119,8 @@ async def _codex_stats(profile):
             assert set(server["tools"]) == {
                 "failure_stats",
                 "list_failures",
+                "suggest_fixes",
+                "list_fixes",
                 "eval_runs",
                 "search_sessions",
             }

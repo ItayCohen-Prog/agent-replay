@@ -9,6 +9,7 @@ from .taxonomy import CATEGORY_HELP, FailureCategory
 def render_report(report: FailureReport, *, max_sessions: int = 20) -> str:
     lines = [
         "Agent Replay failure report",
+        *(report.selection.lines() if report.selection else []),
         f"Sessions scanned: {report.sessions_scanned}",
         f"Sessions with signals: {report.sessions_with_failures}",
         "",

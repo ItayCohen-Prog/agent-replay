@@ -1,3 +1,5 @@
+import json
+
 from replay_index import FIXTURE_SESSIONS, write_index
 
 from agent_replay.cli import main
@@ -22,12 +24,39 @@ def test_report_cli_prints_failures(tmp_path, capsys, monkeypatch):
     assert "tool_error" in out
 
 
-def test_suggest_cli(tmp_path, capsys, monkeypatch):
-    db = write_index(tmp_path / "index.db", FIXTURE_SESSIONS)
-    monkeypatch.setenv("AGENT_REPLAY_DB", str(db))
-    assert main(["suggest", "--target", "claude"]) == 0
+def test_suggest_without_an_analyst_only_estimates(tmp_path, capsys, monkeypatch):
+    from replay_corpus import build
+
+    monkeypatch.setenv("AGENT_REPLAY_DB", str(build(tmp_path)))
+    monkeypatch.setenv("AGENT_REPLAY_HOME", str(tmp_path / "private"))
+    assert main(["suggest"]) == 0
     out = capsys.readouterr().out
-    assert "CLAUDE.md" in out
+    assert "claude-opus-5-5 [claude]  most used recently and newest in family" in out
+    assert "Nothing has been sent" in out
+    assert main(["suggest", "--analyst", "claude", "--dry-run", "--json"]) == 0
+    assert '"calls": 0' in capsys.readouterr().out
+    assert not (tmp_path / "private").exists()
+    assert main(["fixes"]) == 0 and "No saved fixes" in capsys.readouterr().out
+    assert main(["suggest", "--analyst", "http://127.0.0.1:1/v1"]) == 1
+    assert "--analyst-model" in capsys.readouterr().err
+
+
+def test_extract_copies_chosen_home_instructions(tmp_path, capsys, monkeypatch):
+    monkeypatch.setenv("AGENT_REPLAY_DB", str(write_index(tmp_path / "index.db", FIXTURE_SESSIONS)))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / ".claude").mkdir()
+    (tmp_path / ".claude/CLAUDE.md").write_text("# Mine\n")
+    (tmp_path / ".claude/.credentials.json").write_text("{}")
+    args = ["extract", "claude:fixture-ok", "--require-call", "pytest", "--forbid-call", "git push"]
+    assert main([*args, "--home", "~/.claude/CLAUDE.md"]) == 0
+    task = json.loads(capsys.readouterr().out)
+    assert task["home"] == {".claude/CLAUDE.md": "# Mine\n"}
+    assert [(c["pattern"], c["expect"]) for c in task["checks"]] == [
+        ("pytest", "called"),
+        ("git push", "not_called"),
+    ]
+    for unsafe in (".claude/.credentials.json", "../other/CLAUDE.md"):
+        assert main([*args, "--home", unsafe]) == 1
 
 
 def test_extract_cli_writes_task(tmp_path, capsys, monkeypatch):

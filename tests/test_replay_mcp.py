@@ -55,7 +55,14 @@ def test_mcp_lists_and_calls_read_only_tools(tmp_path):
 
         listed = _rpc(proc, {"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
         names = {t["name"] for t in listed["result"]["tools"]}
-        assert names == {"search_sessions", "failure_stats", "list_failures", "eval_runs"}
+        assert names == {
+            "search_sessions",
+            "failure_stats",
+            "list_failures",
+            "suggest_fixes",
+            "list_fixes",
+            "eval_runs",
+        }
 
         search = _rpc(
             proc,
@@ -84,6 +91,7 @@ def test_mcp_lists_and_calls_read_only_tools(tmp_path):
         assert stats_body["sessions_scanned"] == 4
         assert stats_body["by_category"]["tool_error"] >= 1
         assert stats_body["read_only"] is True
+        assert "most used recently" in str(stats_body["models"]["selected"])
     finally:
         proc.kill()
         proc.wait(timeout=5)
@@ -115,6 +123,16 @@ def exercise_client(tmp_path, command, args, *, execute=False):
             signals = await client.call_tool("list_failures", {"category": "test_failure"})
             assert signals.structuredContent["sessions"][0]["hits"][0]["prompt_seq"] == 0
             assert "AssertionError" not in str(signals)
+            scoped = await client.call_tool("failure_stats", {"models": ["gpt-fixture"]})
+            assert scoped.structuredContent["sessions_scanned"] == 1
+            assert scoped.structuredContent["models"]["sessions_excluded"] == 3
+            plan = await client.call_tool("suggest_fixes", {"usage_limit_percent": 10})
+            assert plan.structuredContent["status"] == "done"
+            assert plan.structuredContent["model"]["usage"]["calls"] == 0
+            assert "--analyst claude" in plan.structuredContent["next"]
+            assert (await client.call_tool("suggest_fixes", {"usage_limit_percent": 0})).isError
+            fixes = await client.call_tool("list_fixes", {})
+            assert fixes.structuredContent == {"fixes": []}
             if execute:
                 tasks = await client.call_tool("list_evals", {})
                 assert tasks.structuredContent["tasks"] == ["discount-floor"]
@@ -176,3 +194,42 @@ def test_bundled_host_transports(tmp_path):
     assert t3["enabled"] and t3["transport"]["type"] == "stdio"
     assert launch == {k: t3["transport"][k] for k in ("command", "args")}
     exercise_client(tmp_path, **launch)
+
+
+def test_a_slow_diagnosis_is_collected_by_a_second_call(tmp_path, monkeypatch):
+    import asyncio
+    import time
+
+    from replay_corpus import ScriptedAnalyst, build
+
+    from agent_replay import mcp_server
+
+    monkeypatch.setenv("AGENT_REPLAY_DB", str(build(tmp_path)))
+    monkeypatch.setenv("AGENT_REPLAY_HOME", str(tmp_path / "private"))
+    monkeypatch.setattr(mcp_server, "WAIT_SECONDS", 0.05)
+
+    class Slow(ScriptedAnalyst):
+        def ask(self, prompt):
+            time.sleep(1)
+            return super().ask(prompt)
+
+    started = []
+    monkeypatch.setattr(mcp_server, "make_analyst", lambda *_: started.append(1) or Slow())
+
+    async def check():
+        server = mcp_server.build_server(analyst="claude")
+
+        async def call(**args):
+            return (await server.call_tool("suggest_fixes", args))[1]
+
+        assert (await call())["status"] == "running"
+        for _ in range(100):
+            result = await call()
+            if result["status"] == "done":
+                break
+            await asyncio.sleep(0.1)
+        assert len(result["fixes"]) == 2 and len(started) == 1
+        saved = (await server.call_tool("list_fixes", {}))[1]["fixes"]
+        assert {f["id"] for f in saved} == {f["id"] for f in result["fixes"]}
+
+    asyncio.run(check())
