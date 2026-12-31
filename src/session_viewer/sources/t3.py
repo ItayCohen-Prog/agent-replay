@@ -251,6 +251,35 @@ def _stopped(row):
                                 "declined", "aborted", "expired", "timed_out"} else None
 
 
+def _by_run(timeline, runs):
+    """Keep a run's prompts, parallel tools and response in one indexed turn.
+
+    The normalized index has sequential turn boundaries. T3 item ordinals
+    describe arrival order, so an older run can still emit results after a
+    second run starts. Within each run we retain the original item order.
+    """
+    rows_by_run = {}
+    order = []
+    for row in timeline:
+        rid = row.get("run_id")
+        if not rid:
+            order.append((None, row))
+        elif rid not in rows_by_run:
+            order.append((rid, None))
+            rows_by_run[rid] = [row]
+        else:
+            rows_by_run[rid].append(row)
+    # The runs projection is exported in ordinal order. Keep unknown runs
+    # and messages outside a run in their original positions.
+    known = iter(sorted((rid for rid in runs if rid in rows_by_run),
+                        key=lambda rid: runs[rid].get("ordinal") or 0))
+    for rid, other in order:
+        if rid is None:
+            yield other
+        else:
+            yield from rows_by_run[next(known) if rid in runs else rid]
+
+
 def _with_run_status(timeline, runs):
     """Attach an otherwise silent failure to this run, before the next prompt."""
     rows = list(timeline)
@@ -282,7 +311,7 @@ def _with_run_status(timeline, runs):
 class T3Source(Source):
     name = SRC
     label = "T3 Code"
-    parser_version = 19
+    parser_version = 20
     incremental = False
 
     def watch_paths(self):
@@ -634,7 +663,8 @@ class T3Source(Source):
 
         stream = [it for it in items.values() if keep(it)]
         fallback = [m for m in messages.values() if keep(m) and m["id"] not in legacy_ids]
-        for m in _with_run_status(_timeline(stream, fallback, runs), runs):
+        timeline = _timeline(stream, fallback, runs)
+        for m in _with_run_status(_by_run(timeline, runs), runs):
             mp = m.get("p") or {}
             run = runs.get(m.get("run_id")) or {}
             model = run.get("model") or default_model

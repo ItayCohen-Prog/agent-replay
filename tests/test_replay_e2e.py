@@ -1730,3 +1730,67 @@ def test_multiline_diagnostics_survive_encoding_before_mining_and_masking(env, s
                     ("codex:" + tid,),
                 ).fetchone()[0]
             )
+
+
+@pytest.mark.parametrize("first_answer", ["after", "before", "absent"])
+def test_overlapping_t3_runs_keep_explicit_ownership_for_every_interleaving(env, first_answer):
+    from itertools import combinations
+
+    conn, archive, tmp = env
+    a = [
+        ("user_message", {"text": "Fix price rounding"}),
+        ("command_execution", {"input": "lint", "exitCode": 0}),
+    ]
+    failed = ("command_execution", {"input": "test", "output": "1 failed", "exitCode": 1})
+    partial = ("assistant_message", {"text": "Working"})
+    a.extend({"before": [partial, failed], "after": [failed, partial], "absent": [failed]}[first_answer])
+    b = [("user_message", {"text": "Edit the README"}), ("assistant_message", {"text": "Done."})]
+    paths = []
+    for case, positions in enumerate(combinations(range(len(a) + len(b)), len(a))):
+        path = f"t3/threads/overlap-{case}.jsonl"
+        paths.append(path)
+        rows = [
+            {"rec": "thread", "thread_id": f"overlap-{case}"},
+            {
+                "rec": "runs",
+                "runs": [
+                    {
+                        "run_id": "r1",
+                        "ordinal": 1,
+                        "status": "failed",
+                        "model": "A",
+                        "requested_at": 1,
+                        "completed_at": 5,
+                    },
+                    {
+                        "run_id": "r2",
+                        "ordinal": 2,
+                        "status": "completed",
+                        "model": "B",
+                        "requested_at": 4,
+                        "completed_at": 6,
+                    },
+                ],
+            },
+        ]
+        streams = {"r1": iter(a), "r2": iter(b)}
+        for n in range(len(a) + len(b)):
+            rid = "r1" if n in positions else "r2"
+            kind, payload = next(streams[rid])
+            rows.append(
+                {"rec": "item", "id": str(n), "type": kind, "ordinal": n, "run_id": rid, "p": payload}
+            )
+        write_jsonl(archive.path(path), rows)
+    index_paths(conn, archive, [T3Source()], paths)
+    with closing(Index.open(tmp / "index.db")) as idx:
+        report = mine_index(idx)
+        assert report.hit_counts == {
+            tag: len(paths) for tag in ("tool_error", "test_failure", "turn_aborted")
+        }
+        for session in report.sessions:
+            assert {(hit.prompt_seq, hit.model) for hit in session.hits} == {(0, "A")}
+            for seq in (None, session.hits[0].seq):
+                task = extract_task(idx, session.session_id, seq=seq)
+                assert (task.prompt, task.model) == ("Fix price rounding", "A")
+            second = [row["seq"] for row in idx.messages(session.session_id) if row["kind"] == "user"][1]
+            assert idx.turn_model(session.session_id, second) == "B"

@@ -14,6 +14,8 @@ agent-replay suggest --project "$PROJECT" --minimum 2 --target claude --repo .
 
 Set `PROJECT` to the exact indexed project. The CLI scans all visible sessions unless you set `--recent`. Hidden mirrors and inherited messages are excluded. The collector preserves silent T3 command failures and explicit error statuses from T3, Cursor and Gemini tools. Existing archives pick up these parser updates during normal indexing. Prompt-only histories remain searchable and count toward the scanned window, but cannot trigger an incomplete-turn signal. The web UI and MCP use 500 recent sessions by default and cap the window at 2,000. Long-lived processes reuse a bounded in-memory cache keyed by index identity, session and content version. No embeddings, labeling calls or second collector are needed.
 
+T3 can deliver one run's results after a second request has started. Session Viewer groups messages by run and preserves item order within each run. Where a run ID is missing, it uses an unambiguous run interval or a matching prompt or response boundary. Check the transcript before extraction when timestamps or run metadata are incomplete. A provider error and a stopped run are separate observations. The report can include both for the same request.
+
 | Signal | What triggered it |
 | --- | --- |
 | `test_failure` | Assertion failures or recognizable test runner summaries |
