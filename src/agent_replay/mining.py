@@ -15,7 +15,7 @@ _API = re.compile(
 )
 _ABORT = re.compile(
     r"Turn aborted|Request interrupted|^run_interrupt_(?:request|result)\b"
-    r"|(?:Turn ended \(|^Run )(?:failed|error|cancel|interrupted)",
+    r"|(?:Turn ended \(|^Run )(?:failed|error|cancel|interrupted|declined|aborted|expired|timed_out)",
     re.I,
 )
 _CORRECTIONS = (
@@ -188,7 +188,9 @@ def _scan(index: Index, row) -> list[FailureHit]:
             event = row["tool"]
             if event in {"runtime.error", "error"} or _API.search(text):
                 categories.append(Category.API_ERROR)
-            if event in {"run_interrupt_request", "run_interrupt_result"} or _ABORT.search(text):
+            if event in {"run_interrupt_request", "run_interrupt_result", "run_status"} or _ABORT.search(
+                text
+            ):
                 categories.append(Category.TURN_ABORTED)
             if (
                 event in {"compaction", "context-compaction"}

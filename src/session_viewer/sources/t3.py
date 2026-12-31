@@ -150,10 +150,44 @@ def _timeline(items, messages, runs):
             yield items[i]
 
 
+def _stopped(row):
+    status = str(row.get("status") or "").lower()
+    return status if status in {"failed", "error", "cancelled", "canceled", "interrupted",
+                                "declined", "aborted", "expired", "timed_out"} else None
+
+
+def _with_run_status(timeline, runs):
+    """Attach an otherwise silent failure to this run, before the next prompt."""
+    rows = list(timeline)
+    last, failed, explicit = {}, {}, set()
+    for row in rows:
+        rid = row.get("run_id")
+        if rid:
+            last[rid] = row
+            if row.get("type") in ("error", "run_interrupt_request", "run_interrupt_result"):
+                explicit.add(rid)
+            if row.get("type") == "assistant_message" and _stopped(row):
+                failed[rid] = _stopped(row)
+    for row in rows:
+        yield row
+        rid = row.get("run_id")
+        if rid:
+            if rid in explicit or last[rid] is not row:
+                continue
+            run = runs.get(rid, {})
+            status = _stopped(run) or failed.get(rid)
+        else:
+            run = {}
+            status = _stopped(row) if row.get("type") == "assistant_message" else None
+        if status:
+            yield {"rec": "run_status", "run_id": rid, "id": f"run-status:{rid or row['id']}",
+                   "status": status, "ts": parse_ts(run.get("completed_at") or row.get("updated_at"))}
+
+
 class T3Source(Source):
     name = SRC
     label = "T3 Code"
-    parser_version = 14
+    parser_version = 15
     incremental = False
 
     def watch_paths(self):
@@ -505,10 +539,14 @@ class T3Source(Source):
 
         stream = [it for it in items.values() if keep(it)]
         fallback = [m for m in messages.values() if keep(m) and m["id"] not in legacy_ids]
-        for m in _timeline(stream, fallback, runs):
+        for m in _with_run_status(_timeline(stream, fallback, runs), runs):
             mp = m.get("p") or {}
             run = runs.get(m.get("run_id")) or {}
             model = run.get("model") or default_model
+            if m["rec"] == "run_status":
+                job.message(sid, Msg("event", f"Run {m['status']}", m["id"], ts=m["ts"],
+                                     tool="run_status", model=model))
+                continue
             if m["rec"] == "item":
                 self._item(job, sid, m, mp, model, run)
                 continue
@@ -518,7 +556,8 @@ class T3Source(Source):
                 continue
             base = dict(ts=ts, raw_ref=m["_ref"])
             if m.get("role") == "assistant":
-                job.message(sid, Msg("output", text, m["id"], author_kind="model", author=model, model=model, **base))
+                job.message(sid, Msg("output", text, m["id"], author_kind="model", author=model, model=model,
+                                     final=False if _stopped(run) else None, **base))
             else:
                 self._user_like(job, sid, m["id"], text, mp, base)
 
@@ -555,7 +594,7 @@ class T3Source(Source):
             if text.strip():
                 commentary = _is_codex_commentary(job, ip)
                 job.message(sid, Msg("output", text, nid, **mk, **base,
-                                     final=False if commentary else None,
+                                     final=False if commentary or _stopped(it) or _stopped(run) else None,
                                      tool="commentary" if commentary else None))
         elif typ == "reasoning":
             text = ip.get("text") or ""

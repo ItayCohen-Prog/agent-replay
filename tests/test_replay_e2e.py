@@ -1042,3 +1042,92 @@ def test_codex_failures_survive_structured_and_serialized_outputs(env):
         assert all(
             h.evidence.startswith(f"[exit {code}]") for h, code in zip(hits[:3], [1, 2, -9], strict=True)
         )
+
+
+@pytest.mark.parametrize("status", ["failed", "interrupted", "cancelled", "completed"])
+@pytest.mark.parametrize("mode", ["run", "item", "message", "recovered", "explicit"])
+def test_interrupted_runs_never_promote_partial_answers_or_move_to_the_next_turn(env, status, mode):
+    conn, archive, tmp = env
+    path = "t3/threads/fixture-status.jsonl"
+    rows = [
+        {"rec": "thread", "thread_id": "fixture-status"},
+        {
+            "rec": "runs",
+            "runs": [
+                {"run_id": "r1", "model": "original", "status": status if mode != "item" else None},
+                {"run_id": "r2", "model": "later", "status": "completed"},
+            ],
+        },
+        {
+            "rec": "item",
+            "run_id": "r1",
+            "type": "user_message",
+            "ordinal": 0,
+            "id": "u",
+            "p": {"text": "Run analysis"},
+        },
+    ]
+    if mode == "message":
+        rows.append(
+            {"rec": "message", "run_id": "r1", "role": "assistant", "id": "a", "p": {"text": "Partial."}}
+        )
+    elif mode == "recovered":
+        rows.extend(
+            [
+                {
+                    "rec": "item",
+                    "run_id": "r2",
+                    "type": "user_message",
+                    "id": "u2",
+                    "ordinal": 2,
+                    "p": {"text": "Generate a summary"},
+                },
+                {
+                    "rec": "item",
+                    "run_id": "r2",
+                    "type": "assistant_message",
+                    "id": "a2",
+                    "ordinal": 3,
+                    "p": {"text": "Done."},
+                },
+            ]
+        )
+    else:
+        rows.append(
+            {
+                "rec": "item",
+                "run_id": "r1",
+                "type": "assistant_message",
+                "ordinal": 1,
+                "id": "a",
+                "status": status if mode == "item" else "completed",
+                "p": {"text": "Partial."},
+            }
+        )
+        if mode == "explicit" and status != "completed":
+            rows.append(
+                {
+                    "rec": "item",
+                    "run_id": "r1",
+                    "type": "run_interrupt_result",
+                    "ordinal": 2,
+                    "id": "i",
+                    "p": {"title": "Stopped"},
+                }
+            )
+    write_jsonl(archive.path(path), rows)
+    index_paths(conn, archive, [T3Source()], [path])
+    with closing(Index.open(tmp / "index.db")) as idx:
+        report = mine_index(idx)
+        sid = "t3:fixture-status"
+        outputs = [row["final"] for row in idx.messages(sid) if row["kind"] == "output"]
+        assert outputs == [int(status == "completed" or mode == "recovered")]
+        if status == "completed":
+            assert not report.hit_counts
+            return
+        assert report.hit_counts == (
+            {"turn_aborted": 1} if mode == "recovered" else {"turn_aborted": 1, "incomplete": 1}
+        )
+        (hit,) = [h for h in report.sessions[0].hits if h.category == "turn_aborted"]
+        assert hit.prompt_seq == 0 and hit.model == "original"
+        assert extract_task(idx, sid, seq=hit.seq).prompt == "Run analysis"
