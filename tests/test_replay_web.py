@@ -34,6 +34,20 @@ def test_browser(tmp_path, monkeypatch):
             ],
         },
         {
+            "id": "fixture-long",
+            "source": "gemini",
+            "title": "Investigate a long build",
+            "messages": [
+                item
+                for i in range(1, 15)
+                for item in [
+                    ("user", f"Investigate job {i}."),
+                    ("tool_result", "test successful\n" * 30 + f"FAILED test_build.py::job_{i}"),
+                    {"kind": "output", "text": "Checked.", "final": True},
+                ]
+            ],
+        },
+        {
             "id": "fixture-dates",
             "source": "t3",
             "title": "Keep the timezone on exported dates",

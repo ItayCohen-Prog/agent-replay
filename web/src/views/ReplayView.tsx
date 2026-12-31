@@ -130,7 +130,21 @@ function Evidence({
   edit: (seq: number) => void;
 }) {
   const [more, setMore] = useState(false);
-  const hits = more ? session.hits : session.hits.slice(0, 1);
+  const [offset, setOffset] = useState(0);
+  const page = useAsync(
+    (signal) =>
+      offset === 0
+        ? Promise.resolve({ hits: session.hits, hit_count: session.hit_count, offset })
+        : get<{ hits: Hit[]; hit_count: number; offset: number }>(
+            "/replay/hits",
+            { session_id: session.session_id, category: selected, offset, limit: pageSize },
+            signal,
+          ),
+    [session, selected, offset],
+  );
+  const current = offset === 0 ? session : page.data?.offset === offset ? page.data : undefined;
+  const hits = more ? current?.hits ?? [] : session.hits.slice(0, 1);
+  const count = current?.hit_count ?? session.hit_count;
   return (
     <article className="rp-session">
       <div className="rp-row">
@@ -158,12 +172,33 @@ function Evidence({
         </div>
       ))}
       {session.hits.length > 1 && (
-        <button className="rp-more" onClick={() => setMore(!more)} aria-expanded={more}>
+        <button
+          className="rp-more"
+          onClick={() => {
+            setOffset(0);
+            setMore(!more);
+          }}
+          aria-expanded={more}
+        >
           {more ? "Show less" : "Show " + (session.hits.length - 1) + " more"}
         </button>
       )}
-      {more && session.hit_count > session.hits.length && (
-        <a href={sessionHref(session.session_id)}> See all {session.hit_count} hits in session</a>
+      {more && (offset > 0 || count > pageSize) && (
+        <div className="rp-pager">
+          <button disabled={!offset} onClick={() => setOffset(offset - pageSize)}>
+            Previous hits
+          </button>
+          {offset > 0 && page.error ? (
+            <button onClick={page.reload}>Retry loading hits</button>
+          ) : (
+            <span aria-live="polite">
+              {!current ? "Loading hits…" : hits.length ? `${offset + 1}–${offset + hits.length} of ${count} hits` : "No more hits"}
+            </span>
+          )}
+          <button disabled={!current || offset + pageSize >= count} onClick={() => setOffset(offset + pageSize)}>
+            Next hits
+          </button>
+        </div>
       )}
     </article>
   );

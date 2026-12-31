@@ -25,6 +25,14 @@ def test_read_only_routes_and_scope(tmp_path, monkeypatch):
             assert data["sessions_with_failures"] == 3
             assert len(data["sessions"]) == 1
             assert data["sessions"][0]["hits"][0]["category"] == "test_failure"
+            url = "/api/replay/hits?session_id=codex:fixture-tests&category=test_failure"
+            page = (await client.get(url)).json()
+            assert page["hits"] == data["sessions"][0]["hits"]
+            assert (await client.get(url + "&offset=1")).json()["hits"] == []
+            assert (await client.get(url + "&limit=51")).status_code == 422
+            assert (
+                await client.get("/api/replay/hits?session_id=claude:fixture-hidden")
+            ).status_code == 404
             assert (await client.get("/api/replay/report?source=codex&offset=1")).json()[
                 "sessions"
             ] == []

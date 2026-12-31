@@ -151,6 +151,7 @@ These GET routes use the same host policy and configured index as Session Viewer
 | Route | Response |
 | --- | --- |
 | `/api/replay/report?source=codex&category=test_failure&recent=500&limit=20&offset=0` | `sessions_scanned`, `sessions_with_failures`, `by_category` (distinct sessions), `hit_counts`, `sources`, ranked `signals` with proposals, `matching` and paged `sessions` with up to 12 hits each |
+| `/api/replay/hits?session_id=codex%3Afixture-tests&category=test_failure&offset=12&limit=12` | Paged `hits`, filtered `hit_count` and `offset` within one visible session. Omit the category for all signals. The maximum page size is 50. |
 | `/api/replay/draft?session_id=codex%3Afixture-tests&seq=2` | A [version 1 draft](REPLAY.md#task-contract) with a masked prompt, no checks or starting files and a no-store cache directive |
 | `/api/replay/runs?limit=25` | `runs` in reverse start order, without individual trials or task hashes |
 | `/api/replay/runs/{run_id}` | One complete structured run, including per-trial outcomes and hashes |

@@ -47,6 +47,26 @@ _TOOL = re.compile(
 )
 
 
+_TRIGGERS = {
+    Category.API_ERROR: _API,
+    Category.TURN_ABORTED: _ABORT,
+    Category.TEST_FAILURE: _TEST,
+    Category.TOOL_ERROR: _TOOL,
+    Category.CONTEXT_PRESSURE: re.compile(r"conversation compacted|^(?:context-)?compaction", re.I),
+    Category.PERMISSION_DENIED: re.compile("|".join(_PERMISSION), re.I),
+    Category.MISSING_PATH: re.compile("|".join(_MISSING), re.I),
+    Category.USER_CORRECTION: re.compile("|".join(re.escape(p) for p in _CORRECTIONS), re.I),
+}
+
+
+def _snippet(masked: str, category: Category) -> str:
+    # Locate the trigger on the masked text. Raw offsets can shift during redaction.
+    trigger = _TRIGGERS[category].search(masked)
+    start = max(0, trigger.start() - 48) if trigger and len(masked) > 240 else 0
+    clean = ("…" if start else "") + " ".join(masked[start:].split())
+    return (clean if len(clean) <= 240 else clean[:239] + "…") or "Tool reported an error"
+
+
 @dataclass(frozen=True)
 class FailureHit:
     session_id: str
@@ -123,7 +143,7 @@ class FailureReport:
 def _with_evidence(index, hits, category=None, limit=None):
     # Cache entries contain signal locations only. Do not mutate shared hit lists.
     result = list(hits)
-    snippets = {}
+    messages = {}
     for i, hit in enumerate(hits):
         if category and hit.category != category:
             continue
@@ -133,9 +153,9 @@ def _with_evidence(index, hits, category=None, limit=None):
             limit -= 1
         if hit.evidence:
             continue
-        if hit.seq not in snippets:
-            snippets[hit.seq] = index.evidence(hit.session_id, hit.seq, hit.kind)
-        result[i] = replace(hit, evidence=snippets[hit.seq])
+        if hit.seq not in messages:
+            messages[hit.seq] = index.masked_message(hit.session_id, hit.seq, hit.kind)
+        result[i] = replace(hit, evidence=_snippet(messages[hit.seq], hit.category))
     return result
 
 
@@ -233,6 +253,19 @@ class SignalCache:
                 if len(self.entries) > 2048:
                     self.entries.popitem(last=False)
         return hits
+
+
+def session_page(
+    index: Index, cache: SignalCache, session_id: str, category: Category | None, offset: int, limit: int
+) -> dict:
+    row = index.session(session_id)
+    if row is None:
+        raise KeyError(session_id)
+    hits = cache.hits(index, row)
+    if category:
+        hits = [hit for hit in hits if hit.category == category]
+    page = _with_evidence(index, hits[offset : offset + limit])
+    return {"hits": [asdict(hit) for hit in page], "hit_count": len(hits), "offset": offset}
 
 
 def mine_index(

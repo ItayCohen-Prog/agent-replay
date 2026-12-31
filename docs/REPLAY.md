@@ -26,7 +26,7 @@ Set `PROJECT` to the exact indexed project. The CLI scans all visible sessions u
 | `incomplete` | No final answer recorded after the last user turn |
 | `context_pressure` | A recorded context compaction |
 
-The rules mostly recognize English diagnostics. A failing test can be deliberate. A session can be in progress. A tool may print an error from documentation. Check the surrounding turns before acting. One message can match multiple signals. `by_category` counts affected sessions once per category and `hit_counts` counts every hit. The CLI shows the first 20 affected sessions by default, with four hits each in text or twelve in JSON. Use the reader for complete context.
+The rules mostly recognize English diagnostics. A failing test can be deliberate. A session can be in progress. A tool may print an error from documentation. Check the surrounding turns before acting. One message can match multiple signals. `by_category` counts affected sessions once per category and `hit_counts` counts every hit. The CLI shows the first 20 affected sessions by default, with four hits each in text or twelve in JSON. Expand a session in Replay and page through the remaining hits to create an eval from any linked turn. Evidence excerpts focus on the matched signal after masking. Use the reader for complete context.
 
 ## 2. Define a regression
 

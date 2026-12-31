@@ -18,6 +18,17 @@ try {
   await page.getByText("Apply the coupon floor").waitFor();
   await page.evaluate(() => document.fonts.ready);
   if (process.env.REPLAY_SCREENSHOT) await page.screenshot({ path: process.env.REPLAY_SCREENSHOT });
+  const build = page.locator("article").filter({ hasText: "Investigate a long build" });
+  await build.getByText(/FAILED test_build.py::job_1$/).waitFor();
+  await build.getByRole("button", { name: "Show 11 more" }).click();
+  await build.getByRole("button", { name: "Next hits" }).click();
+  await build.getByText("13–14 of 14 hits").waitFor();
+  await build.getByText(/FAILED test_build.py::job_14$/).waitFor();
+  await build.getByRole("button", { name: "Create eval" }).last().click();
+  assert.equal(await page.getByRole("dialog").locator("textarea").inputValue(), "Investigate job 14.");
+  await button("Close editor").click();
+  await build.getByRole("button", { name: "Previous hits" }).click();
+  await build.getByText("1–12 of 14 hits").waitFor();
   await page.getByLabel("Source", { exact: true }).selectOption("codex");
   await link("Make tests pass").waitFor();
   await button("Create eval").first().click();

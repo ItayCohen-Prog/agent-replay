@@ -9,7 +9,7 @@ from fastapi import APIRouter, HTTPException, Query, Response
 from .evals import extract_task
 from .history import history
 from .index import Index, IndexMissing
-from .mining import SignalCache, mine_index
+from .mining import SignalCache, mine_index, session_page
 from .suggestions import proposals
 from .taxonomy import CATEGORY_HELP, FailureCategory
 
@@ -52,6 +52,21 @@ def replay_router(db_path: Path) -> APIRouter:
                 for p in proposals(full)
             ],
         }
+
+    @router.get("/hits")
+    def hits(
+        session_id: str,
+        response: Response,
+        category: FailureCategory | None = None,
+        offset: int = Query(0, ge=0),
+        limit: int = Query(12, ge=1, le=50),
+    ):
+        response.headers["Cache-Control"] = "no-store"
+        with closing(open_index()) as idx:
+            try:
+                return session_page(idx, cache, session_id, category, offset, limit)
+            except KeyError:
+                raise HTTPException(404, "Session unavailable") from None
 
     @router.get("/draft")
     def draft(session_id: str, seq: int, response: Response):
