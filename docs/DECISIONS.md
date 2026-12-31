@@ -64,6 +64,12 @@ files. No arbitrary archived commands, environment variables or grader text are
 forwarded. No guessed price list. Record actual usage when supplied and keep
 missing cost distinct from zero.
 
+A completed solver response with invalid candidate JSON still consumes time and
+tokens. Count it as a failed attempt, preserving provider metrics. A transport
+failure has no candidate to grade. Apply an [async deadline](https://docs.python.org/3/library/asyncio-task.html#timeouts)
+to the entire HTTP exchange because [HTTPX read timeouts](https://www.python-httpx.org/advanced/timeouts/)
+limit inactivity between chunks and allow indefinitely slow headers.
+
 ## Measure instruction changes
 
 [An efficiency study](https://arxiv.org/abs/2601.20404) reports lower median

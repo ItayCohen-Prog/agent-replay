@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
-import time
 from pathlib import Path
 from typing import Protocol
 
@@ -94,6 +94,21 @@ class Chat:
             json.dumps([endpoint, model, _SYSTEM, rates]).encode()
         ).hexdigest()
 
+    async def _request(self, headers, body):
+        # HTTPX read timeouts reset on each incoming chunk, even mid-header.
+        raw = bytearray()
+        async with (
+            asyncio.timeout(self.timeout),
+            httpx.AsyncClient(timeout=self.timeout, trust_env=False, follow_redirects=False) as client,
+            client.stream("POST", self.endpoint, headers=headers, json=body) as response,
+        ):
+            response.raise_for_status()
+            async for chunk in response.aiter_bytes():
+                if len(raw) + len(chunk) > MAX_BYTES:
+                    raise ExecutionError("provider response exceeded 2 MiB")
+                raw.extend(chunk)
+        return raw
+
     def solve(self, prompt, files):
         headers = {}
         if key := os.environ.get("AGENT_REPLAY_API_KEY"):
@@ -109,25 +124,8 @@ class Chat:
             ],
             "response_format": {"type": "json_object"},
         }
-        raw = bytearray()
-        started = time.monotonic()
         try:
-            with httpx.stream(
-                "POST",
-                self.endpoint,
-                headers=headers,
-                json=body,
-                timeout=self.timeout,
-                trust_env=False,
-                follow_redirects=False,
-            ) as response:
-                response.raise_for_status()
-                for chunk in response.iter_bytes():
-                    if time.monotonic() - started > self.timeout:
-                        raise TimeoutError("provider exceeded wall time")
-                    raw.extend(chunk)
-                    if len(raw) > MAX_BYTES:
-                        raise ExecutionError("provider response exceeded 2 MiB")
+            raw = asyncio.run(self._request(headers, body))
             result = json.loads(raw)
             message = result["choices"][0]["message"]
             if not isinstance(message, dict):
@@ -149,7 +147,7 @@ class Chat:
                 input_tokens=usage["prompt_tokens"] if counters else None,
                 output_tokens=usage["completion_tokens"] if counters else None,
             )
-        except httpx.TimeoutException:
+        except (TimeoutError, httpx.TimeoutException):
             raise TimeoutError("provider timed out") from None
         except httpx.HTTPStatusError as e:
             raise ExecutionError(f"provider returned HTTP {e.response.status_code}") from None
