@@ -582,3 +582,74 @@ def test_cursor_error_markers_preserve_nonempty_result_diagnostics(env):
         assert len(logs) == 3
         for raw, diagnostic in zip(logs, ("Permission denied", "1 failed", "No such file"), strict=True):
             assert raw.startswith("[failed]") and diagnostic in raw
+
+
+def test_exported_item_status_reaches_replay_without_a_nested_error(env):
+    import sqlite3
+
+    from session_viewer.sources.cursor import CursorSource
+
+    conn, archive, tmp = env
+    paths = []
+    with closing(sqlite3.connect(":memory:")) as events:
+        events.execute("CREATE TABLE run_events(run_id,seq,created_at,payload_json)")
+        for status in ("failed", "completed"):
+            prompt = f"Verify {status} case"
+            rows = [
+                {"type": "tool_call", "call_id": "c", "name": "read", "status": "running"},
+                {
+                    "type": "tool_call",
+                    "call_id": "c",
+                    "name": "read",
+                    "status": status,
+                    "result": {"stdout": "diagnostic"},
+                },
+                {"type": "tool_call", "call_id": "d", "name": "lint", "status": status},
+                {"type": "assistant", "message": {"content": "Done."}},
+            ]
+            for seq, message in enumerate(rows):
+                events.execute(
+                    "INSERT INTO run_events VALUES (?,?,?,?)",
+                    (status, seq, None, json.dumps({"message": message})),
+                )
+            records = CursorSource._sdk_run_records(
+                events, {"run_id": status, "status": "FINISHED"}, f"<user_query>{prompt}</user_query>"
+            )
+            rel = f"cursor/sdk/fixture-{status}.jsonl"
+            paths.append(rel)
+            write_jsonl(
+                archive.path(rel),
+                [{"rec": "agent", "name": "fixture"}, *(json.loads(r) for r in records)],
+            )
+            rel = f"t3/threads/fixture-{status}.jsonl"
+            paths.append(rel)
+            items = [
+                ("user_message", {"text": prompt}),
+                ("dynamic_tool", {"toolName": "lint", "output": "diagnostic"}),
+                ("command_execution", {"input": "verify"}),
+                ("assistant_message", {"text": "Done."}),
+            ]
+            write_jsonl(
+                archive.path(rel),
+                [
+                    {"rec": "thread", "thread_id": f"fixture-{status}"},
+                    *[
+                        {
+                            "rec": "item",
+                            "id": f"item-{i}",
+                            "ordinal": i,
+                            "type": typ,
+                            "p": p,
+                            "status": status if i in (1, 2) else "completed",
+                        }
+                        for i, (typ, p) in enumerate(items)
+                    ],
+                ],
+            )
+    index_paths(conn, archive, [CursorSource(), T3Source()], paths)
+    with closing(Index.open(tmp / "index.db")) as idx:
+        report = mine_index(idx)
+        assert report.sessions_scanned == 4 and report.by_category == {"tool_error": 2}
+        for session in report.sessions:
+            assert session.session_id.endswith("fixture-failed")
+            assert [h.evidence for h in session.hits] == ["[failed] diagnostic", "[failed]"]

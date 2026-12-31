@@ -177,6 +177,17 @@ def to_text(value) -> str:
         return str(value)
 
 
+def tool_status_text(text: str, status: str | None) -> str:
+    """Keep a terminal tool failure even if there was no result or stderr."""
+    status = str(status or "").lower()
+    if status in ("failed", "error", "cancelled", "canceled", "interrupted", "declined"):
+        if not text.lower().startswith(("[exit ", "[error]", "[failed]", "[cancelled]", "[canceled]")):
+            marker = status if status in ("failed", "error", "cancelled", "canceled") else "error"
+            reason = f" {status}" if marker != status else ""
+            return f"[{marker}]{reason}" + (f" {text}" if text else "")
+    return text
+
+
 def json_text(value, limit: int = 20_000) -> str:
     """Pretty JSON for tool inputs, truncated."""
     import orjson

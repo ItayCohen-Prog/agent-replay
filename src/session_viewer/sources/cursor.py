@@ -33,7 +33,7 @@ from urllib.parse import unquote, urlparse
 import orjson
 
 from ..archive import MirrorRoot
-from ..model import Msg, json_text, parse_ts, to_text
+from ..model import Msg, json_text, parse_ts, to_text, tool_status_text
 from .base import ExportContext, HostImport, ParseJob, Source, home
 
 SRC = "cursor"
@@ -292,7 +292,7 @@ def store_meta(con: sqlite3.Connection) -> dict:
 class CursorSource(Source):
     name = SRC
     label = "Cursor"
-    parser_version = 4
+    parser_version = 5
 
     def is_incremental(self, rel: str) -> bool:
         # IDE composer files are append-only logs where a bubble's latest copy wins.
@@ -962,14 +962,19 @@ class CursorSource(Source):
         name = d.get("name") or "tool"
         args = d.get("args") or {}
         res = d.get("result")
+        status = d.get("status")
         rb = {**b, "ts": parse_ts(d.get("done_ts")) or b["ts"]}
         if name in TASK_TOOLS and isinstance(args, dict):
             job.message(sid, Msg("agent", task_text(args), nid, direction="out",
                                  recipient=args.get("subagent_type") or "sub-agent", tool="task", **mk, **b))
-            if res is not None:
+            if tool_status_text("", status):
+                job.message(sid, Msg("tool_result", tool_status_text(_result_text(res), status),
+                                     f"{nid}:out", author_kind="tool", tool="task", **rb))
+            elif res is not None:
                 job.message(sid, Msg("agent", _task_result(res), f"{nid}:out", author_kind="model",
                                      author="sub-agent", direction="reply", tool="task", **rb))
             return
+        text = tool_status_text(_result_text(res), status)
         tool = name
         if name == "mcp" and isinstance(args, dict):
             short = args.get("toolName") or args.get("name") or ""
@@ -978,13 +983,13 @@ class CursorSource(Source):
             if short in DELEGATION_TOOLS and isinstance(inner, dict):
                 body, target = delegation_text(short, inner)
                 job.message(sid, Msg("agent", body, nid, direction="out", recipient=target, tool=short, **mk, **b))
-                if res is not None:
-                    job.message(sid, Msg("tool_result", _result_text(res), f"{nid}:out", author_kind="tool",
+                if res is not None or text:
+                    job.message(sid, Msg("tool_result", text, f"{nid}:out", author_kind="tool",
                                          tool=short, **rb))
                 return
         job.message(sid, Msg("tool_call", json_text(args), nid, tool=tool, **mk, **b))
-        if res is not None:
-            job.message(sid, Msg("tool_result", _result_text(res), f"{nid}:out", author_kind="tool", tool=tool, **rb))
+        if res is not None or text:
+            job.message(sid, Msg("tool_result", text, f"{nid}:out", author_kind="tool", tool=tool, **rb))
 
     # -- CLI ------------------------------------------------------------------------------
     def _parse_cli(self, job: ParseJob) -> None:

@@ -23,7 +23,7 @@ from pathlib import Path
 
 import orjson
 
-from ..model import Msg, json_text, parse_ts, provider_for_model, to_text
+from ..model import Msg, json_text, parse_ts, provider_for_model, to_text, tool_status_text
 from .base import ExportContext, HostImport, ParseJob, Source, home
 
 SRC = "t3"
@@ -103,7 +103,7 @@ def _j(text):
 class T3Source(Source):
     name = SRC
     label = "T3 Code"
-    parser_version = 10
+    parser_version = 11
     incremental = False
 
     def watch_paths(self):
@@ -496,6 +496,8 @@ class T3Source(Source):
 
     def _item(self, job, sid, it, ip, model, run) -> None:
         typ = it.get("type")
+        status = it.get("status")
+        failure = tool_status_text("", status)
         nid = it["id"]
         ts = parse_ts(ip.get("completedAt") or ip.get("createdAt") or it.get("updated_at"))
         base = dict(ts=ts, raw_ref=it["_ref"])
@@ -520,11 +522,12 @@ class T3Source(Source):
             out = ip.get("output")
             code = ip.get("exitCode")
             failed = code not in (None, 0, "0", "")
-            if out or failed:
+            if out or failed or failure:
                 text = out if isinstance(out, str) else to_text(out)
                 if failed:
                     text = f"[exit {code}]" + (f"\n{text}" if text else "")
-                job.message(sid, Msg("tool_result", text, f"{nid}:out", author_kind="tool", tool="shell", **base))
+                job.message(sid, Msg("tool_result", tool_status_text(text, status), f"{nid}:out",
+                                     author_kind="tool", tool="shell", **base))
         elif typ == "dynamic_tool":
             name = ip.get("toolName") or "tool"
             short = name.split("__")[-1].split(".")[-1]
@@ -544,11 +547,12 @@ class T3Source(Source):
             else:
                 job.message(sid, Msg("tool_call", json_text(inp), nid, tool=name, **mk, **base))
             out = ip.get("output")
-            if out is not None:
+            if out is not None or failure:
                 text = to_text(out.get("content") if isinstance(out, dict) and "content" in out else out)
                 if isinstance(out, dict) and (out.get("isError") is True or out.get("is_error") is True):
                     text = f"[error] {text}".rstrip()
-                job.message(sid, Msg("tool_result", text, f"{nid}:out", author_kind="tool", tool=name, **base))
+                job.message(sid, Msg("tool_result", tool_status_text(text, status), f"{nid}:out",
+                                     author_kind="tool", tool=name, **base))
         elif typ == "subagent":
             child = f"t3:{ip['childThreadId']}" if ip.get("childThreadId") else None
             title = ip.get("title")
@@ -562,19 +566,22 @@ class T3Source(Source):
         elif typ == "file_change":
             job.message(sid, Msg("tool_call", f"{ip.get('fileName', '')}\n\n{ip.get('diffStr', '')}", nid,
                                  tool="file_change", **mk, **base))
+            if failure:
+                job.message(sid, Msg("tool_result", failure, f"{nid}:out", author_kind="tool", tool="file_change", **base))
         elif typ == "file_search":
             job.message(sid, Msg("tool_call", ip.get("pattern") or ip.get("title") or "", nid,
                                  tool="file_search", **mk, **base))
             res = ip.get("results")
-            if res:
-                job.message(sid, Msg("tool_result", "\n".join(r.get("fileName", "") for r in res if isinstance(r, dict)),
+            if res or failure:
+                text = "\n".join(r.get("fileName", "") for r in res or [] if isinstance(r, dict))
+                job.message(sid, Msg("tool_result", tool_status_text(text, status),
                                      f"{nid}:out", author_kind="tool", tool="file_search", **base))
         elif typ == "web_search":
             job.message(sid, Msg("tool_call", "\n".join(ip.get("patterns") or []) or ip.get("title") or "",
                                  nid, tool="web_search", **mk, **base))
             res = ip.get("results")
-            if res:
-                job.message(sid, Msg("tool_result", json_text(res), f"{nid}:out", author_kind="tool",
+            if res or failure:
+                job.message(sid, Msg("tool_result", tool_status_text(json_text(res) if res else "", status), f"{nid}:out", author_kind="tool",
                                      tool="web_search", **base))
         elif typ == "notification":
             text = ip.get("summary") or json_text(ip.get("source"))
