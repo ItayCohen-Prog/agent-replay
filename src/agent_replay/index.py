@@ -12,7 +12,7 @@ import orjson
 from session_viewer.config import load_config
 from session_viewer.db import connect_reader
 from session_viewer.labeler import redact
-from session_viewer.model import to_text
+from session_viewer.model import diagnostic_channels
 
 
 class IndexMissing(FileNotFoundError):
@@ -46,15 +46,7 @@ def diagnostic_text(text: str, tool: str | None) -> str:
         data = orjson.loads(payload)
     except orjson.JSONDecodeError:
         return text
-    if isinstance(data, dict):
-        data = data.get("value", data)
-    if isinstance(data, dict):
-        lines = [
-            to_text(data.get(k)) for k in ("content", "output", "text", "stdout", "stderr", "error")
-        ]
-        body = "\n".join(filter(None, lines))
-    else:
-        body = to_text(data)
+    body = diagnostic_channels(data)
     if not body:
         return text
     return (prefix.group().rstrip() + "\n" if prefix else "") + body

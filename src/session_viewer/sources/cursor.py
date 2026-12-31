@@ -33,7 +33,7 @@ from urllib.parse import unquote, urlparse
 import orjson
 
 from ..archive import MirrorRoot
-from ..model import (Msg, json_text, parse_ts, to_text,
+from ..model import (Msg, diagnostic_channels, json_text, parse_ts, to_text,
                      tool_exit_code, tool_failure_status, tool_result_envelope, tool_status_text)
 from .base import ExportContext, HostImport, ParseJob, Source, home
 
@@ -1256,22 +1256,7 @@ def _result_text(res) -> str:
             return to_text([r.get("chunk") or r.get("title") for r in parsed["references"] if isinstance(r, dict)])
         return res
     if isinstance(res, dict):
-        val = res.get("value") if "value" in res else res
-        status = res.get("status")
-        marker = ""
-        if status not in (None, "success") and (res.get("error") or status in ("error", "failed", "cancelled", "canceled")):
-            marker = f"[{status}]"
-            if res.get("error"):
-                marker += " " + json_text(res["error"])
-        elif res.get("isError") is True or res.get("is_error") is True:
-            marker = "[error]"
-        if isinstance(val, dict):
-            for k in ("content", "output", "stdout", "text"):
-                if isinstance(val.get(k), str):
-                    extra = val.get("stderr")
-                    text = val[k] + (f"\n[stderr]\n{extra}" if isinstance(extra, str) and extra.strip() else "")
-                    return "\n".join(part for part in (marker, text) if part)
-        return "\n".join(part for part in (marker, json_text(val)) if part)
+        return diagnostic_channels(res) or json_text(res.get("value", res))
     return json_text(res)
 
 

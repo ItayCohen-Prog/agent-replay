@@ -24,7 +24,7 @@ from pathlib import Path
 
 import orjson
 
-from ..model import (Msg, json_text, parse_ts, provider_for_model, to_text,
+from ..model import (Msg, diagnostic_channels, json_text, parse_ts, provider_for_model, to_text,
                      tool_exit_code, tool_failure_status, tool_result_envelope, tool_status_text)
 from .base import ExportContext, HostImport, ParseJob, Source, home
 
@@ -759,7 +759,7 @@ class T3Source(Source):
             code = tool_exit_code(ip, out)
             status = tool_failure_status(out, ip, it)
             if out is not None or status or code:
-                text = to_text(ip.get("output"))
+                text = diagnostic_channels(ip.get("output")) or to_text(ip.get("output"))
                 if code:
                     text = f"[exit {code}]\n{text}".rstrip()
                 job.message(sid, Msg("tool_result", tool_status_text(text, status), f"{nid}:out",
@@ -772,7 +772,7 @@ class T3Source(Source):
                                  recipient=ip.get("driver") or "sub-agent", link_session=child, tool="subagent",
                                  **mk, **base))
             out = tool_result_envelope(ip.get("result"))
-            result = to_text(ip.get("result"))
+            result = diagnostic_channels(ip.get("result")) or to_text(ip.get("result"))
             if code := tool_exit_code(out, ip, it):
                 result = f"[exit {code}]\n{result}".rstrip()
             status = tool_failure_status(out, ip, it)

@@ -24,7 +24,7 @@ from pathlib import Path
 import orjson
 
 from ..archive import MirrorRoot
-from ..model import (Msg, json_text, parse_ts, provider_for_model, to_text,
+from ..model import (Msg, diagnostic_channels, json_text, parse_ts, provider_for_model, to_text,
                      tool_exit_code, tool_failure_status, tool_result_envelope, tool_status_text)
 from .base import ExportContext, HostImport, ParseJob, Source, home
 
@@ -86,13 +86,9 @@ def _tool_output(item: dict) -> tuple[str, bool]:
     out = tool_result_envelope(item.get("output"))
     data = out if isinstance(out, dict) else {}
     failed = any(r.get("isError") is True or r.get("is_error") is True for r in (item, data))
-    body = data.get("content") or data.get("output") or data.get("stdout")
-    if isinstance(item.get("output"), str):
-        text = item["output"]
-    elif body is not None or data.get("stderr"):
-        text = "\n".join(filter(None, (to_text(body), to_text(data.get("stderr")))))
-    else:
-        text = to_text(out)
+    # Serialized protocol records stay intact for the transcript reader.
+    raw = item.get("output")
+    text = raw if isinstance(raw, str) else diagnostic_channels(out) or to_text(out)
     if code := tool_exit_code(data, item):
         text = f"[exit {code}]\n{text}".rstrip()
     if not failed:
@@ -103,7 +99,7 @@ def _tool_output(item: dict) -> tuple[str, bool]:
 class CodexSource(Source):
     name = SRC
     label = "Codex"
-    parser_version = 11
+    parser_version = 12
 
     def mirror_roots(self) -> list[MirrorRoot]:
         return self._roots(home(".codex"), SRC)

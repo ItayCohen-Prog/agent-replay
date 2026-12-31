@@ -177,6 +177,24 @@ def to_text(value) -> str:
         return str(value)
 
 
+_OUTPUT_FIELDS = ("content", "output", "text", "stdout", "stderr", "error")
+_RESULT_FIELDS = {*_OUTPUT_FIELDS, "status", "exitCode", "exit_code", "is_error", "isError",
+                  "metadata", "duration_seconds", "value"}
+
+
+def diagnostic_channels(data) -> str:
+    """Keep all the diagnostic streams, including a main response alongside stderr."""
+    if not isinstance(data, dict):
+        return to_text(data)
+    parts = [to_text(data.get(key)) for key in _OUTPUT_FIELDS]
+    value = data.get("value")
+    if isinstance(value, dict):
+        parts.extend(to_text(value.get(key)) for key in _OUTPUT_FIELDS)
+    elif value is not None:
+        parts.append(to_text(value))
+    return "\n".join(filter(None, parts))
+
+
 def tool_result_envelope(value):
     """Decode at most one explicit result envelope, leaving ordinary JSON logs alone."""
     if not isinstance(value, str) or not value.lstrip().startswith("{"):
@@ -189,7 +207,11 @@ def tool_result_envelope(value):
         return value
     if not isinstance(obj, dict):
         return value
-    if not any(k in obj for k in ("content", "output", "value", "stdout", "stderr")):
+    # Text and error alone are ambiguous outside a small protocol object.
+    # Leave unrelated status documents (build IDs, logs, etc.) as literal text.
+    if not obj.keys() <= _RESULT_FIELDS and not any(
+        k in obj for k in ("content", "output", "value", "stdout", "stderr")
+    ):
         return value
     if any(k in obj for k in ("isError", "is_error", "status", "error")) or tool_exit_code(obj):
         return obj

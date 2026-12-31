@@ -1637,7 +1637,8 @@ def test_t3_recovers_unique_run_intervals_without_guessing_on_overlap(env, proje
 
 
 @pytest.mark.parametrize("serialized", [False, True])
-def test_multiline_diagnostics_survive_encoding_before_mining_and_masking(env, serialized):
+@pytest.mark.parametrize("shape", ["native", "text", "error", "stderr"])
+def test_multiline_diagnostics_survive_encoding_before_mining_and_masking(env, serialized, shape):
     from session_viewer.sources.cursor import CursorSource, _compact_bubble
 
     conn, archive, tmp = env
@@ -1648,6 +1649,12 @@ def test_multiline_diagnostics_survive_encoding_before_mining_and_masking(env, s
     diagnostic = "go test ./...\n--- FAIL: TestFloor (0.00s)\n    floor_test.go:42: got -5, want 0\nFAIL\nexit status 1\nAPI_KEY=fixture-private"
 
     def encode(value):
+        value = {
+            "native": value,
+            "text": {"is_error": True, "text": diagnostic},
+            "error": {"status": "failed", "error": diagnostic},
+            "stderr": {"exitCode": 1, "text": diagnostic, "stderr": "coverage report omitted"},
+        }[shape]
         return json.dumps(value) if serialized else value
 
     output = encode({"output": diagnostic, "metadata": {"exit_code": 1, "duration_seconds": 0.3}})
@@ -1687,7 +1694,7 @@ def test_multiline_diagnostics_survive_encoding_before_mining_and_masking(env, s
                     "type": 2,
                     "bubbleId": "t",
                     "toolFormerData": {
-                        "name": "Shell",
+                        "name": "Task",
                         "result": encode({"status": "failed", "value": {"stdout": diagnostic}}),
                     },
                 }
@@ -1722,6 +1729,8 @@ def test_multiline_diagnostics_survive_encoding_before_mining_and_masking(env, s
             assert "test_failure" in task.categories
             for hit in session.hits:
                 assert "TestFloor" in hit.evidence and "fixture-private" not in hit.evidence
+                if shape == "stderr":
+                    assert "coverage report omitted" in hit.evidence
         if serialized:
             assert (
                 output
