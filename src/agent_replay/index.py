@@ -94,7 +94,7 @@ class Index:
         rows = self.conn.execute(
             "SELECT kind,model FROM messages WHERE session_id=? AND inherited=0 AND seq>? "
             "AND (kind IN ('user','tool_call','output') OR (kind='agent' AND direction='in') "
-            "OR (kind='event' AND tool='run_status')) "
+            "OR (kind='event' AND tool IN ('run_status','run_interrupt_request','run_interrupt_result','error'))) "
             "ORDER BY seq,id",
             (session_id, prompt_seq),
         )

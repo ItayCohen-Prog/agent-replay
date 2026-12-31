@@ -1246,3 +1246,113 @@ def test_encoded_tool_failures_and_successful_delegations_have_the_same_outcomes
         assert (
             idx.conn.execute("SELECT count(*) FROM messages WHERE direction='reply'").fetchone()[0] == 2
         )
+
+
+@pytest.mark.parametrize("last_status", ["failed", "completed"])
+@pytest.mark.parametrize("previous_updated", [2, 10])
+def test_message_only_run_is_ordered_by_run_ordinal(env, previous_updated, last_status):
+    conn, archive, tmp = env
+    path = "t3/threads/only.jsonl"
+    rows = [
+        {"rec": "thread", "thread_id": "only"},
+        {
+            "rec": "runs",
+            "runs": [
+                {
+                    "run_id": "r1",
+                    "ordinal": 1,
+                    "model": "A",
+                    "requested_at": 1,
+                    "completed_at": 2,
+                    "status": "completed",
+                },
+                {
+                    "run_id": "r2",
+                    "ordinal": 2,
+                    "model": "B",
+                    "requested_at": 3,
+                    "completed_at": 4,
+                    "status": last_status,
+                },
+            ],
+        },
+        {
+            "rec": "item",
+            "run_id": "r1",
+            "ordinal": 0,
+            "id": "u",
+            "type": "user_message",
+            "p": {"text": "First", "createdAt": 1},
+        },
+        {
+            "rec": "item",
+            "run_id": "r1",
+            "ordinal": 1,
+            "id": "a",
+            "type": "assistant_message",
+            "updated_at": previous_updated,
+            "p": {"text": "First answer"},
+        },
+        {
+            "rec": "message",
+            "run_id": "r2",
+            "role": "assistant",
+            "id": "b",
+            "created_at": 4,
+            "p": {"text": "Second answer"},
+        },
+        {
+            "rec": "message",
+            "run_id": "r2",
+            "role": "user",
+            "id": "v",
+            "created_at": 3,
+            "p": {"text": "Second"},
+        },
+    ]
+    write_jsonl(archive.path(path), rows)
+    index_paths(conn, archive, [T3Source()], [path])
+    with closing(Index.open(tmp / "index.db")) as idx:
+        sid = "t3:only"
+        first, second = [extract_task(idx, sid, seq=i) for i in (0, 2)]
+        assert (first.prompt, first.model, second.prompt, second.model) == ("First", "A", "Second", "B")
+        assert mine_index(idx).hit_counts == (
+            {"incomplete": 1, "turn_aborted": 1} if last_status == "failed" else {}
+        )
+
+
+@pytest.mark.parametrize("event", ["error", "run_interrupt_result"])
+def test_t3_provider_failure_and_turn_outcome_are_separate_signals(env, event):
+    conn, archive, tmp = env
+    path = "t3/threads/stopped.jsonl"
+    write_jsonl(
+        archive.path(path),
+        [
+            {"rec": "thread", "thread_id": "stopped"},
+            {"rec": "runs", "runs": [{"run_id": "r", "status": "failed", "model": "attempted"}]},
+            {
+                "rec": "item",
+                "id": "u",
+                "type": "user_message",
+                "run_id": "r",
+                "ordinal": 1,
+                "p": {"text": "Investigate"},
+            },
+            {
+                "rec": "item",
+                "id": "e",
+                "type": event,
+                "run_id": "r",
+                "ordinal": 2,
+                "p": {"title": "Provider request failed"},
+            },
+        ],
+    )
+    index_paths(conn, archive, [T3Source()], [path])
+    with closing(Index.open(tmp / "index.db")) as idx:
+        report = mine_index(idx)
+        expected = {"incomplete": 1, "turn_aborted": 1}
+        if event == "error":
+            expected["api_error"] = 1
+        assert report.hit_counts == expected
+        assert all(h.model == "attempted" for h in report.sessions[0].hits)

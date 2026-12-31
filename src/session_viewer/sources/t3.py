@@ -140,14 +140,26 @@ def _timeline(items, messages, runs):
             sequence[j] = (ceiling, i)
 
     slots = {}
-    run_order = {rid: i for i, rid in enumerate(runs)}
+    # A whole run can be present only in the messages projection. Give it a
+    # slot between its neighboring runs, independent of their edit timestamps.
+    ordered = sorted(runs, key=lambda rid: runs[rid].get("ordinal") or 0)
+    run_order = {rid: i for i, rid in enumerate(ordered)}
+    before = len(items)
+    message_only = {}
+    for rid in reversed(ordered):
+        if rid in anchors:
+            before = anchors[rid][0][1]
+        else:
+            message_only[rid] = before
     for m in missing:
         rid = m.get("run_id")
         assistant = m.get("role") == "assistant"
         run = runs.get(rid) or {}
         ts = parse_ts(m.get("created_at") or run.get("completed_at" if assistant else "requested_at"))
         seq = anchors.get(rid, anchors[None])
-        if not seq:
+        if rid in message_only:
+            pos = message_only[rid]
+        elif not seq:
             pos = 0
         elif ts is None or seq[0][0] == float("inf"):
             pos = seq[-1][1] + 1 if assistant else seq[0][1]
@@ -157,11 +169,11 @@ def _timeline(items, messages, runs):
             pos = seq[j][1] if j < len(seq) else seq[-1][1] + 1
         if assistant and rid in prompts:
             pos = max(pos, prompts[rid] + 1)
-        slots.setdefault(pos, []).append((ts or 0, run_order.get(rid, -1), m))
+        slots.setdefault(pos, []).append((run_order.get(rid, -1), ts or 0, assistant, m))
 
     for i in range(len(items) + 1):
         if i in slots:
-            for _, _, m in sorted(slots[i], key=lambda row: row[:2]):
+            for _, _, _, m in sorted(slots[i], key=lambda row: row[:3]):
                 yield m
         if i < len(items):
             yield items[i]
@@ -181,7 +193,7 @@ def _with_run_status(timeline, runs):
         rid = row.get("run_id")
         if rid:
             last[rid] = row
-            if row.get("type") in ("error", "run_interrupt_request", "run_interrupt_result"):
+            if row.get("type") in ("run_interrupt_request", "run_interrupt_result"):
                 explicit.add(rid)
             if row.get("type") == "assistant_message" and _stopped(row):
                 failed[rid] = _stopped(row)
@@ -204,7 +216,7 @@ def _with_run_status(timeline, runs):
 class T3Source(Source):
     name = SRC
     label = "T3 Code"
-    parser_version = 16
+    parser_version = 17
     incremental = False
 
     def watch_paths(self):
@@ -716,7 +728,7 @@ class T3Source(Source):
             failure = ip.get("failure") or {}
             if failure.get("message"):
                 text += f": {failure['message']}"
-            job.message(sid, Msg("event", text, nid, tool=typ, **base))
+            job.message(sid, Msg("event", text, nid, tool=typ, model=model, **base))
 
     def _legacy_msg(self, job, sid, d, default_model) -> None:
         ts = parse_ts(d.get("created_at"))
