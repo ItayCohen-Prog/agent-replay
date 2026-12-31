@@ -67,6 +67,8 @@ def test_python_grading_separates_candidate_defects_from_broken_checks():
                 "invalid python",
                 "def unrelated(): pass",
                 "def after_discount(a,b): return a / 0",
+                "def after_discount(a): return a",
+                "after_discount = None",
             ]
         )
 
@@ -74,9 +76,9 @@ def test_python_grading_separates_candidate_defects_from_broken_checks():
             return Submission(files={"price.py": next(self.candidates)})
 
     sandbox = Sandbox(os.environ["REPLAY_TEST_ENGINE"])
-    run = run_suite([task], Answers(), repeat=4, sandbox=sandbox)
-    assert [t["status"] for t in run["trials"]] == ["pass", "fail", "fail", "fail"]
-    assert run["summary"]["baseline"]["success_rate"] == 0.25
+    run = run_suite([task], Answers(), repeat=6, sandbox=sandbox)
+    assert [t["status"] for t in run["trials"]] == ["pass"] + ["fail"] * 5
+    assert run["summary"]["baseline"]["success_rate"] == 1 / 6
 
     task.checks = [PythonGrader(code="raise RuntimeError('grader malfunction')")]
     Answers.candidates = iter([""])
