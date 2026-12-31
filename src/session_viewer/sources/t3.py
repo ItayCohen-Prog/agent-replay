@@ -103,7 +103,7 @@ def _j(text):
 class T3Source(Source):
     name = SRC
     label = "T3 Code"
-    parser_version = 9
+    parser_version = 10
     incremental = False
 
     def watch_paths(self):
@@ -546,6 +546,8 @@ class T3Source(Source):
             out = ip.get("output")
             if out is not None:
                 text = to_text(out.get("content") if isinstance(out, dict) and "content" in out else out)
+                if isinstance(out, dict) and (out.get("isError") is True or out.get("is_error") is True):
+                    text = f"[error] {text}".rstrip()
                 job.message(sid, Msg("tool_result", text, f"{nid}:out", author_kind="tool", tool=name, **base))
         elif typ == "subagent":
             child = f"t3:{ip['childThreadId']}" if ip.get("childThreadId") else None
@@ -714,7 +716,7 @@ class T3Source(Source):
         if result is not None and result != "":
             if isinstance(result, dict) and "content" in result:
                 text = to_text(result["content"])
-                if result.get("is_error"):
+                if result.get("is_error") or result.get("isError"):
                     text = f"[error] {text}"
             else:
                 text = to_text(result) if not isinstance(result, dict) else json_text(result)

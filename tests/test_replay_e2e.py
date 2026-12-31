@@ -454,3 +454,83 @@ def test_silent_nonzero_exits_survive_t3_import(env):
         report = mine_index(idx)
         assert report.hit_counts == {"tool_error": 2}
         assert [h.evidence for h in report.sessions[0].hits] == ["[exit 1]", "[exit 2]"]
+
+
+def test_error_flags_survive_parsers_even_with_empty_output(env):
+    from session_viewer.sources.cursor import CursorSource
+    from session_viewer.sources.gemini import GeminiSource
+
+    conn, archive, tmp = env
+    paths = []
+
+    def write(path, rows):
+        write_jsonl(archive.path(path), rows)
+        paths.append(path)
+
+    for failed in (True, False):
+        name = "fixture-bad" if failed else "fixture-good"
+        status = "error" if failed else "success"
+        prompt = f"Check {name}"
+        write(
+            f"gemini/tmp/fixture/chats/{name}.json",
+            [
+                {
+                    "sessionId": name,
+                    "messages": [
+                        {"type": "user", "content": prompt},
+                        {"type": "gemini", "toolCalls": [{"name": "lint", "status": status}]},
+                        {"type": "gemini", "content": "Done."},
+                    ],
+                }
+            ],
+        )
+        write(
+            f"cursor/sdk/{name}.jsonl",
+            [
+                {"rec": "agent", "name": name},
+                {"rec": "run", "run_id": "r", "prompt": f"<user_query>{prompt}</user_query>"},
+                {
+                    "rec": "item",
+                    "run_id": "r",
+                    "seq": 1,
+                    "type": "tool",
+                    "name": "lint",
+                    "result": {
+                        "status": status,
+                        "value": {"stdout": ""},
+                        "error": "command failed" if failed else None,
+                    },
+                },
+                {"rec": "item", "run_id": "r", "seq": 2, "type": "text", "text": "Done."},
+            ],
+        )
+        items = [
+            ("user_message", {"text": prompt}),
+            (
+                "dynamic_tool",
+                {
+                    "toolName": "lint",
+                    "output": {"isError": failed, "content": [{"type": "text", "text": "diagnostic"}]},
+                },
+            ),
+            ("assistant_message", {"text": "Done."}),
+        ]
+        write(
+            f"t3/threads/{name}.jsonl",
+            [
+                {"rec": "thread", "thread_id": name},
+                *[
+                    {"rec": "item", "id": f"item-{i}", "ordinal": i, "type": typ, "p": p}
+                    for i, (typ, p) in enumerate(items)
+                ],
+            ],
+        )
+    index_paths(conn, archive, [T3Source(), CursorSource(), GeminiSource()], paths)
+    with closing(Index.open(tmp / "index.db")) as idx:
+        report = mine_index(idx)
+        assert report.sessions_scanned == 6 and report.by_category == {"tool_error": 3}
+        assert {s.source for s in report.sessions} == {"cursor", "t3", "gemini"}
+        for session in report.sessions:
+            (hit,) = session.hits
+            assert hit.evidence.startswith("[error]") and hit.prompt_seq == 0
+            assert extract_task(idx, session.session_id, seq=hit.seq).prompt == "Check fixture-bad"

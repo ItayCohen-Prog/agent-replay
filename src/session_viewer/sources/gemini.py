@@ -34,7 +34,7 @@ def _include(rel: str) -> bool:
 class GeminiSource(Source):
     name = SRC
     label = "Gemini CLI"
-    parser_version = 1
+    parser_version = 2
     incremental = False  # the CLI rewrites the whole file
 
     def mirror_roots(self) -> list[MirrorRoot]:
@@ -139,7 +139,8 @@ class GeminiSource(Source):
                                  direction="reply", tool=name, **tbase))
             return
         job.message(sid, Msg("tool_call", json_text(args), nid, tool=name, **mk, **base))
-        if output:
-            if tc.get("status") not in (None, "success"):
-                output = f"[{tc.get('status')}] {output}"
+        status = tc.get("status")
+        if output or status in ("error", "failed", "cancelled", "canceled"):
+            if status not in (None, "success"):
+                output = f"[{status}] {output}".rstrip()
             job.message(sid, Msg("tool_result", output, f"{nid}:out", author_kind="tool", tool=name, **tbase))

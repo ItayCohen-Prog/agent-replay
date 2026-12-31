@@ -292,7 +292,7 @@ def store_meta(con: sqlite3.Connection) -> dict:
 class CursorSource(Source):
     name = SRC
     label = "Cursor"
-    parser_version = 3
+    parser_version = 4
 
     def is_incremental(self, rel: str) -> bool:
         # IDE composer files are append-only logs where a bubble's latest copy wins.
@@ -1236,14 +1236,21 @@ def _result_text(res) -> str:
         return res
     if isinstance(res, dict):
         val = res.get("value") if "value" in res else res
+        status = res.get("status")
+        marker = ""
+        if status not in (None, "success") and (res.get("error") or status in ("error", "failed", "cancelled", "canceled")):
+            marker = f"[{status}]"
+            if res.get("error"):
+                marker += " " + json_text(res["error"])
+        elif res.get("isError") is True or res.get("is_error") is True:
+            marker = "[error]"
         if isinstance(val, dict):
             for k in ("content", "output", "stdout", "text"):
                 if isinstance(val.get(k), str):
                     extra = val.get("stderr")
-                    return val[k] + (f"\n[stderr]\n{extra}" if isinstance(extra, str) and extra.strip() else "")
-        if res.get("status") not in (None, "success") and res.get("error"):
-            return f"[{res['status']}] {json_text(res['error'])}"
-        return json_text(val)
+                    text = val[k] + (f"\n[stderr]\n{extra}" if isinstance(extra, str) and extra.strip() else "")
+                    return "\n".join(part for part in (marker, text) if part)
+        return marker or json_text(val)
     return json_text(res)
 
 
