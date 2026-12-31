@@ -52,7 +52,10 @@ def short_label(text: str, limit: int = 80) -> str:
     return t if len(t) <= limit else t[: limit - 1].rsplit(" ", 1)[0] + "…"
 
 
-def _is_prompt(row) -> bool:
+def is_prompt(row) -> bool:
+    """Can this indexed turn supply the text of a request?"""
+    if row["kind"] not in ("user", "agent") or not (row["text"] or "").strip():
+        return False
     if row["kind"] == "user":
         return True
     if row["kind"] != "agent" or row["direction"] != "in" or row["author"] in _NON_PROMPT_AUTHORS:
@@ -70,7 +73,7 @@ def session_units(sess, rows) -> list[dict]:
     turns: list[dict] = []
     cur: dict | None = None
     for r in rows:
-        if _is_prompt(r):
+        if is_prompt(r):
             text = clean(r["text"])
             if cur is not None and (_TRIVIAL.match(text) or len(text) < 3):
                 cur["followups"].append(text)
@@ -79,6 +82,11 @@ def session_units(sess, rows) -> list[dict]:
             cur = {"prompt": text, "prompt_kind": r["kind"], "first_seq": r["seq"], "last_seq": r["seq"],
                    "ts": r["ts"], "answers": [], "final": None, "followups": [], "out": []}
             turns.append(cur)
+            continue
+        # An unavailable request still starts a new turn. Do not replace
+        # a previous answer with output from a promptless or encrypted run.
+        if r["kind"] == "event" or (r["kind"] == "agent" and r["direction"] == "in"):
+            cur = None
             continue
         if cur is None:
             cur = {"prompt": "", "prompt_kind": None, "first_seq": r["seq"], "last_seq": r["seq"], "ts": r["ts"],
@@ -166,7 +174,8 @@ def build_segments(conn: sqlite3.Connection, limit: int | None = None,
             else:
                 rows = conn.execute(
                     "SELECT seq, ts, kind, final, direction, author, text FROM messages "
-                    "WHERE session_id=? AND inherited=0 AND kind IN ('user','agent','output') ORDER BY seq",
+                    "WHERE session_id=? AND inherited=0 AND (kind IN ('user','agent','output') "
+                    "OR (kind='event' AND tool='missing_prompt')) ORDER BY seq",
                     (sess["id"],),
                 ).fetchall()
                 units = session_units(sess, rows)

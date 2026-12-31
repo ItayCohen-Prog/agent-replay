@@ -11,6 +11,8 @@ from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
+from session_viewer.segmenter import is_prompt
+
 from .index import Index, mask
 from .mining import mine_session
 from .taxonomy import FailureCategory
@@ -124,11 +126,7 @@ def draft_fields(index: Index, session_id: str, *, seq: int | None = None) -> di
     row = index.session(session_id)
     if row is None:
         raise KeyError(session_id)
-    prompts = {
-        m["seq"]: m["text"]
-        for m in index.messages(session_id)
-        if m["kind"] in ("user", "agent") and (m["text"] or "").strip()
-    }
+    prompts = {m["seq"]: m["text"] for m in index.messages(session_id) if is_prompt(m)}
     if not prompts:
         raise ValueError("session has no user or delegated prompt to replay")
     hits = mine_session(index, session_id, evidence=False)

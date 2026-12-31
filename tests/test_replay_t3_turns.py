@@ -692,6 +692,7 @@ def test_resumed_v1_history_keeps_unlinked_new_turns_without_repeating_imports(e
 @pytest.mark.parametrize("source", ["cursor", "t3"])
 @pytest.mark.parametrize("completion", ["failed", "completed"])
 def test_promptless_runs_do_not_inherit_a_request_or_override_the_prior_model(env, source, completion):
+    from session_viewer.segmenter import build_segments
     from session_viewer.sources.cursor import CursorSource
 
     conn, archive, tmp = env
@@ -789,6 +790,11 @@ def test_promptless_runs_do_not_inherit_a_request_or_override_the_prior_model(en
                 extract_task(idx, sid, seq=hit.seq)
         first = extract_task(idx, sid, seq=0)
         assert (first.prompt, first.model, first.categories) == ("Update logo", "A", [])
+    build_segments(conn)
+    (segment,) = conn.execute(
+        "SELECT text FROM segments WHERE session_id=? AND idx=0", (sid,)
+    ).fetchone()
+    assert segment == "Update logo\n\nLogo updated"
 
 
 @pytest.mark.parametrize("position", [0, 1, 2])

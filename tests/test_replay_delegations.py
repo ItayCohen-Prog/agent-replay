@@ -325,3 +325,75 @@ def test_cursor_answer_in_same_bubble_as_tool_has_a_separate_identity(env, tool,
         assert len({r["uid"] for r in rows}) == len(rows) == 5
         assert tuple(rows[-1])[1:] == ("output", "Done!", 1)
         assert mine_index(idx).hit_counts == ({"tool_error": 1} if status == "failed" else {})
+
+
+@pytest.mark.parametrize("prior", [True, False])
+def test_encrypted_codex_delegation_is_a_boundary_without_a_replayable_prompt(env, prior):
+    from session_viewer.segmenter import build_segments
+    from session_viewer.sources.codex import CodexSource
+
+    conn, archive, tmp = env
+    tid = "aaaa0000-0000-7000-8000-000000000014"
+    path = f"codex/sessions/2026/10/01/rollout-2026-10-01T10-00-00-{tid}.jsonl"
+    sid = f"codex:{tid}"
+    items = []
+    if prior:
+        items.extend(
+            [
+                {
+                    "type": "message",
+                    "role": "user",
+                    "id": "u",
+                    "content": [{"type": "input_text", "text": "Fix the math"}],
+                },
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "id": "a",
+                    "content": [{"type": "output_text", "text": "The math is fixed."}],
+                },
+            ]
+        )
+    raw = "Message Type: NEW_TASK\nTask name: /root/a\nSender: /root\nPayload:\n\n[encrypted]"
+    items.extend(
+        [
+            {
+                "type": "agent_message",
+                "id": "encrypted",
+                "author": "/root",
+                "content": [{"type": "input_text", "text": raw}],
+            },
+            {"type": "function_call_output", "call_id": "run", "output": "[exit 1]\n1 failed"},
+            {
+                "type": "message",
+                "role": "assistant",
+                "id": "b",
+                "content": [{"type": "output_text", "text": "Independent work."}],
+            },
+        ]
+    )
+    write_jsonl(
+        archive.path(path),
+        [
+            {"type": "session_meta", "payload": {"id": tid}},
+            *[{"type": "response_item", "payload": row} for row in items],
+        ],
+    )
+    index_paths(conn, archive, [CodexSource()], [path])
+    with closing(Index.open(tmp / "index.db")) as idx:
+        report = mine_index(idx)
+        assert report.hit_counts == {"test_failure": 1, "tool_error": 1}
+        assert all(h.prompt_seq is None for h in report.sessions[0].hits)
+        for seq in (None, 2 * int(prior), 2 * int(prior) + 1):
+            with pytest.raises(ValueError, match="prompt|recorded request"):
+                extract_task(idx, sid, seq=seq)
+        if prior:
+            assert extract_task(idx, sid, seq=0).prompt == "Fix the math"
+    build_segments(conn)
+    units = [
+        r[0]
+        for r in conn.execute(
+            "select text from segments where session_id=? and idx>=0 order by idx", (sid,)
+        )
+    ]
+    assert units == (["Fix the math\n\nThe math is fixed."] if prior else []) + ["Independent work."]

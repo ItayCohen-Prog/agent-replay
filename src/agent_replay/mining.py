@@ -6,6 +6,8 @@ import re
 from collections import Counter, OrderedDict
 from dataclasses import asdict, dataclass, field, replace
 
+from session_viewer.segmenter import is_prompt
+
 from .index import Index, diagnostic_text, excerpt
 from .taxonomy import FailureCategory as Category
 
@@ -179,6 +181,9 @@ def _scan(index: Index, row) -> list[FailureHit]:
             text = diagnostic_text(text, row["tool"])
         lower = text.lower()
         if kind in ("user", "agent"):
+            if not is_prompt(row):
+                prompt, answered = None, False
+                continue
             # A correction is evidence about the preceding attempt.
             if kind == "user" and prompt is not None and any(term in lower for term in _CORRECTIONS):
                 hits.append(FailureHit(session_id, Category.USER_CORRECTION, "", seq, kind, prompt))
