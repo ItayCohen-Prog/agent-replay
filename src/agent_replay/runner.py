@@ -58,6 +58,10 @@ def _grade(
             status = json.loads(
                 sandbox.run(role="check", output=submission.output, files=workspace, code=check.code)
             )
+            if status == "import_conflict":
+                raise ExecutionError(
+                    "Workspace import conflicts with a built-in, frozen or namespace module"
+                )
             if status not in ("pass", "fail"):
                 raise ExecutionError("unexpected verifier result")
             ok = status == "pass"

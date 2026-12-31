@@ -5,6 +5,7 @@ import json
 import os
 import sys
 import traceback
+from importlib.machinery import FrozenImporter
 from pathlib import Path
 
 
@@ -25,6 +26,30 @@ def candidate_failure(error, workspace):
     return any(local(frame.f_code.co_filename) for frame, _ in traceback.walk_tb(error.__traceback__))
 
 
+def prepare_imports(files, workspace):
+    """Make a submitted module win over an installed or bootstrap-cached one."""
+    names = set()
+    for name in files:
+        path = Path(name)
+        if path.suffix != ".py":
+            continue
+        root = path.parts[0] if len(path.parts) > 1 else path.stem
+        if root in sys.builtin_module_names or root == "__main__" or FrozenImporter.find_spec(root):
+            return False
+        if (
+            len(path.parts) > 1
+            and f"{root}/__init__.py" not in files
+            and (root in sys.stdlib_module_names or root in sys.modules)
+        ):
+            return False  # A namespace package can lose to an installed regular package.
+        names.add(root)
+    for key in tuple(sys.modules):
+        if key.partition(".")[0] in names:
+            del sys.modules[key]
+    sys.path.insert(0, str(workspace))
+    return True
+
+
 def main():
     request = json.load(sys.stdin)
     os.environ.clear()
@@ -33,9 +58,9 @@ def main():
         path = Path(name)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(value, encoding="utf-8")
-    # Import stdlib first. Never execute a sitecustomize from the snapshot.
-    sys.path.append(os.getcwd())
     if request["role"] == "solver":
+        # The solver adapter uses the runtime's libraries for its own protocol.
+        sys.path.append(os.getcwd())
         # The adapter has the problem and initial workspace, never the tests.
         exec(
             compile(request["code"], "<agent>", "exec"),
@@ -44,6 +69,9 @@ def main():
     else:
         workspace = Path.cwd()
         check = compile(request["code"], "<check>", "exec")
+        if not prepare_imports(request["files"], workspace):
+            print(json.dumps("import_conflict"))
+            return
         with contextlib.redirect_stdout(sys.stderr):
             try:
                 exec(

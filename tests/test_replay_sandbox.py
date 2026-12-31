@@ -83,3 +83,27 @@ def test_python_grading_separates_candidate_defects_from_broken_checks():
     broken = run_suite([task], Answers(), sandbox=sandbox)
     assert broken["trials"][0]["status"] == "error"
     assert broken["summary"]["baseline"]["success_rate"] is None
+
+
+@pytest.mark.parametrize(
+    ("files", "check", "expected"),
+    [
+        (
+            {"statistics.py": "def mean(numbers): return -1"},
+            "from statistics import mean\nassert mean([1,3])==2",
+            "fail",
+        ),
+        (
+            {"statistics.py": "def custom(): return 42"},
+            "from statistics import custom\nassert custom()==42",
+            "pass",
+        ),
+        ({"json.py": "def loads(value): return 0"}, "import json\nassert json.loads('1')==1", "fail"),
+        ({"sys.py": "name='workspace'"}, "import sys", "import_conflict"),
+    ],
+)
+def test_grader_resolves_candidate_modules(files, check, expected):
+    import json
+
+    runtime = Sandbox(os.environ["REPLAY_TEST_ENGINE"])
+    assert json.loads(runtime.run(role="check", files=files, code=check, output="")) == expected

@@ -73,6 +73,15 @@ Use a [time-limited child process](https://docs.python.org/3/library/subprocess.
 for the complete exchange. The extra startup time counts toward latency. Pass
 credentials and the reviewed request through stdin, never command arguments.
 
+## Grade the submitted module
+
+[Python import resolution](https://docs.python.org/3/reference/import.html)
+consults the module cache before the file search path. Appending a workspace to
+that path can silently test the standard library instead of a submitted module.
+Prepare the isolated verifier first, then drop cached names corresponding to
+workspace modules and give the workspace priority. Reject ambiguous builtin,
+frozen and conflicting namespace imports. Keep the adapter's own imports separate.
+
 ## Measure instruction changes
 
 [An efficiency study](https://arxiv.org/abs/2601.20404) reports lower median
