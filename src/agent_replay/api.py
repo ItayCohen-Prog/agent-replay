@@ -34,7 +34,10 @@ def replay_router(db_path: Path) -> APIRouter:
         offset: int = Query(0, ge=0),
     ):
         with closing(open_index()) as idx:
-            full = mine_index(idx, source=source, project=project, limit=recent, cache=cache)
+            full = mine_index(
+                idx, source=source, project=project, limit=recent, cache=cache, evidence=False
+            )
+            full.load_evidence(idx, limit=limit, offset=offset, category=category, hits_per_session=12)
             sources = [
                 r[0]
                 for r in idx.conn.execute(

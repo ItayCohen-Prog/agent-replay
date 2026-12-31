@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter, OrderedDict
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 
 from .index import Index, excerpt
 from .taxonomy import FailureCategory as Category
@@ -18,18 +18,28 @@ _ABORT = re.compile(
     r"|(?:Turn ended \(|^Run )(?:failed|error|cancel|interrupted)",
     re.I,
 )
-_CORRECTION = re.compile(
-    r"that's wrong|that is wrong|not what I asked|try again|incorrect|doesn't work|does not work|"
-    r"still failing|you missed|wrong[,.]|undo that",
-    re.I,
+_CORRECTIONS = (
+    "that's wrong",
+    "that is wrong",
+    "not what i asked",
+    "try again",
+    "incorrect",
+    "doesn't work",
+    "does not work",
+    "still failing",
+    "you missed",
+    "wrong,",
+    "wrong.",
+    "undo that",
 )
 _TEST = re.compile(
     r"\bAssertionError\b|\b[1-9]\d* (?:tests? )?failed\b|^FAILED\s+\S+::|^FAIL\s+\S+\.(?:test|spec)\."
     r"|^FAILED \((?:failures|errors)=[1-9]|^--- FAIL:|^test result: FAILED",
     re.I | re.M,
 )
-_PERMISSION = re.compile(r"permission denied|operation not permitted|EACCES|not authorized", re.I)
-_MISSING = re.compile(r"does not exist|no such file|ENOENT|file not found|cannot find|not found:", re.I)
+_PERMISSION = ("permission denied", "operation not permitted", "eacces", "not authorized")
+_MISSING = ("does not exist", "no such file", "enoent", "file not found", "cannot find", "not found:")
+_TOOL_MARKERS = ("exit", "error", "traceback", "npm ", "command failed", "[fail", "[cancel")
 _TOOL = re.compile(
     r"^\[(?:exit -?[1-9]\d*|error|failed|cancelled|canceled)\]|^(?:error:|traceback \(most recent call last\)|npm (?:ERR!|error)\b|command failed)"
     r"|\b(?:exited with (?:status|code)|exit[_ ]code|exit status)[\"':= ]+-?[1-9]\d*\b",
@@ -73,6 +83,22 @@ class FailureReport:
             hit_counts=self.hit_counts,
         )
 
+    def load_evidence(
+        self,
+        index: Index,
+        *,
+        limit: int | None = None,
+        offset: int = 0,
+        category: Category | None = None,
+        hits_per_session: int | None = None,
+    ) -> None:
+        """Resolve excerpts for the visible page only, inside the original read transaction."""
+        sessions = self.sessions
+        if category:
+            sessions = [s for s in sessions if any(h.category == category for h in s.hits)]
+        for session in sessions[offset : offset + limit if limit is not None else None]:
+            session.hits = _with_evidence(index, session.hits, category, hits_per_session)
+
     def page(self, limit: int, offset: int = 0, category: Category | None = None) -> dict:
         sessions = self.sessions
         if category:
@@ -94,6 +120,25 @@ class FailureReport:
         return {**self.summary(), "sessions": items, "matching": len(sessions)}
 
 
+def _with_evidence(index, hits, category=None, limit=None):
+    # Cache entries contain signal locations only. Do not mutate shared hit lists.
+    result = list(hits)
+    snippets = {}
+    for i, hit in enumerate(hits):
+        if category and hit.category != category:
+            continue
+        if limit is not None:
+            if not limit:
+                break
+            limit -= 1
+        if hit.evidence:
+            continue
+        if hit.seq not in snippets:
+            snippets[hit.seq] = index.evidence(hit.session_id, hit.seq, hit.kind)
+        result[i] = replace(hit, evidence=snippets[hit.seq])
+    return result
+
+
 def _scan(index: Index, session_id: str) -> list[FailureHit]:
     hits = []
     prompt = None
@@ -101,12 +146,11 @@ def _scan(index: Index, session_id: str) -> list[FailureHit]:
     for row in index.messages(session_id):
         kind, text, seq = row["kind"], row["text"] or "", row["seq"]
         categories = []
+        lower = text.lower()
         if kind == "user":
             # A correction is evidence about the preceding attempt.
-            if prompt is not None and _CORRECTION.search(text):
-                hits.append(
-                    FailureHit(session_id, Category.USER_CORRECTION, excerpt(text), seq, kind, prompt)
-                )
+            if prompt is not None and any(term in lower for term in _CORRECTIONS):
+                hits.append(FailureHit(session_id, Category.USER_CORRECTION, "", seq, kind, prompt))
             prompt, answered = seq, False
         elif kind == "output" and row["final"]:
             answered = True
@@ -116,22 +160,24 @@ def _scan(index: Index, session_id: str) -> list[FailureHit]:
             if _ABORT.search(text):
                 categories.append(Category.TURN_ABORTED)
             if (
-                text.partition(":")[0].lower() in {"compaction", "context-compaction"}
-                or "conversation compacted" in text.lower()
+                lower.partition(":")[0] in {"compaction", "context-compaction"}
+                or "conversation compacted" in lower
             ):
                 categories.append(Category.CONTEXT_PRESSURE)
         elif kind == "tool_result":
-            if _TEST.search(text):
+            # Most tool output is successful. Avoid regex passes over large clean logs.
+            if ("fail" in lower or "assertionerror" in lower) and _TEST.search(text):
                 categories.append(Category.TEST_FAILURE)
-            if _PERMISSION.search(text):
+            if any(term in lower for term in _PERMISSION):
                 categories.append(Category.PERMISSION_DENIED)
-            if _MISSING.search(text):
+            if any(term in lower for term in _MISSING):
                 categories.append(Category.MISSING_PATH)
-            if row["tool"] == "error" or _TOOL.search(text):
+            if row["tool"] == "error" or (
+                any(term in lower for term in _TOOL_MARKERS) and _TOOL.search(text)
+            ):
                 categories.append(Category.TOOL_ERROR)
         if categories:
-            evidence = excerpt(text) or "Tool reported an error"
-            hits.extend(FailureHit(session_id, cat, evidence, seq, kind, prompt) for cat in categories)
+            hits.extend(FailureHit(session_id, cat, "", seq, kind, prompt) for cat in categories)
     if prompt is not None and not answered:
         hits.append(
             FailureHit(
@@ -146,10 +192,11 @@ def _scan(index: Index, session_id: str) -> list[FailureHit]:
     return hits
 
 
-def mine_session(index: Index, session_id: str) -> list[FailureHit]:
+def mine_session(index: Index, session_id: str, *, evidence: bool = True) -> list[FailureHit]:
     if index.session(session_id) is None:
         raise KeyError(session_id)
-    return _scan(index, session_id)
+    hits = _scan(index, session_id)
+    return _with_evidence(index, hits) if evidence else hits
 
 
 class SignalCache:
@@ -192,6 +239,7 @@ def mine_index(
     category=None,
     limit=None,
     cache: SignalCache | None = None,
+    evidence: bool = True,
 ) -> FailureReport:
     rows = index.visible_sessions(source, project, limit)
     sessions = []
@@ -215,4 +263,9 @@ def mine_index(
                 )
             )
     sessions.sort(key=lambda s: -len(s.hits))
-    return FailureReport(len(rows), len(sessions), dict(affected.most_common()), sessions, dict(totals))
+    report = FailureReport(
+        len(rows), len(sessions), dict(affected.most_common()), sessions, dict(totals)
+    )
+    if evidence:
+        report.load_evidence(index)
+    return report

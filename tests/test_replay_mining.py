@@ -154,3 +154,16 @@ def test_correction_points_to_previous_prompt(tmp_path):
         if h.category == FailureCategory.USER_CORRECTION
     )
     assert hit.prompt_seq == 0 and hit.seq == 4
+
+
+def test_only_page_evidence_is_materialized_and_cache_keeps_no_excerpts(tmp_path):
+    from agent_replay.mining import SignalCache
+
+    idx = _index(tmp_path)
+    cache = SignalCache()
+    report = mine_index(idx, cache=cache, evidence=False)
+    report.load_evidence(idx, category=FailureCategory.TEST_FAILURE, limit=1, hits_per_session=1)
+    visible = [h for s in report.sessions for h in s.hits if h.evidence and h.kind == "tool_result"]
+    assert len(visible) == 1 and "FAILED" in visible[0].evidence
+    assert "FAILED" not in str(cache.entries)
+    assert mine_index(idx, cache=cache).summary() == report.summary()

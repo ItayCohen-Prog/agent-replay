@@ -52,7 +52,9 @@ def build_server(
     ) -> dict[str, Any]:
         """Count distinct sessions and raw signals for the most recent matching sessions. Exact filters."""
         with closing(Index.open()) as idx:
-            report = mine_index(idx, source=source, project=project, limit=recent, cache=cache)
+            report = mine_index(
+                idx, source=source, project=project, limit=recent, cache=cache, evidence=False
+            )
         return {
             **report.summary(),
             "read_only": True,
@@ -71,7 +73,13 @@ def build_server(
         """Find sessions and message sequence numbers for a signal. Does not include message bodies."""
         with closing(Index.open()) as idx:
             report = mine_index(
-                idx, source=source, project=project, category=category, limit=recent, cache=cache
+                idx,
+                source=source,
+                project=project,
+                category=category,
+                limit=recent,
+                cache=cache,
+                evidence=False,
             )
         page = report.page(limit)
         for session in page["sessions"]:

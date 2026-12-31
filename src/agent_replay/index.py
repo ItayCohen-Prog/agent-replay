@@ -83,6 +83,13 @@ class Index:
             (session_id,),
         )
 
+    def evidence(self, session_id: str, seq: int, kind: str) -> str:
+        row = self.conn.execute(
+            "SELECT text FROM messages WHERE session_id=? AND seq=? AND kind=? AND inherited=0",
+            (session_id, seq, kind),
+        ).fetchone()
+        return (excerpt(row["text"]) if row else "") or "Tool reported an error"
+
     def search_sessions(self, query: str, limit: int = 10) -> list[dict]:
         """Return metadata only. FTS snippets can split a credential before masking."""
         query = query.strip()

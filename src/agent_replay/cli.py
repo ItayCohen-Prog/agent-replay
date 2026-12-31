@@ -45,8 +45,15 @@ def output(value):
 def inspect_archive(args):
     with closing(Index.open()) as idx:
         report = mine_index(
-            idx, source=args.source, project=args.project, category=args.category, limit=args.recent
+            idx,
+            source=args.source,
+            project=args.project,
+            category=args.category,
+            limit=args.recent,
+            evidence=False,
         )
+        if args.cmd == "report":
+            report.load_evidence(idx, limit=args.limit, hits_per_session=12 if args.json else 4)
     if args.cmd == "suggest":
         print(suggest_config(report, args.target, repo=args.repo, minimum=args.minimum), end="")
     elif args.json:

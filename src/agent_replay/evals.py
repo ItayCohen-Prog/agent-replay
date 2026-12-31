@@ -122,7 +122,7 @@ def extract_task(index: Index, session_id: str, *, seq: int | None = None, **fie
     }
     if not prompts:
         raise ValueError("session has no user prompt to replay")
-    hits = mine_session(index, session_id)
+    hits = mine_session(index, session_id, evidence=False)
     if seq is not None:
         if seq not in prompts:
             seq = next((h.prompt_seq for h in hits if h.seq == seq), None)
