@@ -293,7 +293,7 @@ def store_meta(con: sqlite3.Connection) -> dict:
 class CursorSource(Source):
     name = SRC
     label = "Cursor"
-    parser_version = 11
+    parser_version = 12
 
     def is_incremental(self, rel: str) -> bool:
         # IDE composer files are append-only logs where a bubble's latest copy wins.
@@ -640,11 +640,18 @@ class CursorSource(Source):
                     blk = tools[cid] = {"type": "tool", "seq": seq, "ts": created, "call_id": cid}
                     blocks.append(blk)
                 blk["name"] = m.get("name") or blk.get("name")
-                blk["status"] = m.get("status")
+                # The SDK can publish status, stderr and output as separate
+                # updates to one call. An absent field is not a reset.
+                blk.update(_tool_fields(m))
                 if m.get("args"):
                     blk["args"] = m["args"]
-                if "result" in m:
-                    blk["result"] = m["result"]
+                if m.get("result") is not None:
+                    old, new = blk.get("result"), m["result"]
+                    if isinstance(old, dict) and isinstance(new, dict):
+                        new = {**old, **new}
+                        if isinstance(old.get("value"), dict) and isinstance(new.get("value"), dict):
+                            new["value"] = {**old["value"], **new["value"]}
+                    blk["result"] = new
                     blk["done_ts"] = created
             elif t == "status":
                 cur = None
@@ -904,7 +911,7 @@ class CursorSource(Source):
                     if tf.get("result") is not None:
                         job.message(sid, Msg("agent", text, f"{bid}:out", author_kind="model",
                                              author="sub-agent", direction="reply", tool=name, **b))
-                elif tf.get("result") is not None or failed:
+                elif tf.get("result") is not None or text:
                     job.message(sid, Msg("tool_result", text, f"{bid}:out", author_kind="tool", tool=name, **b))
             if (d.get("text") or "").strip():
                 # A bubble may also own the call ID. Give the answer a
@@ -1191,12 +1198,21 @@ class CursorSource(Source):
 
 
 # -- record shaping ---------------------------------------------------------------------------
+def _tool_fields(data: dict) -> dict:
+    fields = ("status", "error", "isError", "is_error", "exitCode", "exit_code", "stdout", "stderr")
+    out = {k: data[k] for k in fields if data.get(k) not in (None, "")}
+    if code := tool_exit_code(data):
+        out["exit_code"] = code
+    return out
+
+
 def _compact_bubble(b: dict) -> dict:
     tf = b.get("toolFormerData") or None
     tool = None
     if isinstance(tf, dict) and tf.get("name"):
-        tool = {k: tf.get(k) for k in ("name", "toolCallId", "status", "params", "rawArgs", "result", "error")
+        tool = {k: tf.get(k) for k in ("name", "toolCallId", "params", "rawArgs", "result")
                 if tf.get(k) not in (None, "")}
+        tool.update(_tool_fields(tf))
     thinking = b.get("thinking")
     rec = {
         "rec": "bubble", "bubbleId": b.get("bubbleId"), "type": b.get("type"), "createdAt": b.get("createdAt"),
@@ -1248,6 +1264,9 @@ def _tool_outcome(item: dict) -> tuple[str, bool]:
     value = res.get("value") if isinstance(res, dict) else None
     status = tool_failure_status(res, value, item)
     text = _result_text(item.get("result"))
+    streams = diagnostic_channels({key: item.get(key) for key in ("stdout", "stderr")})
+    if streams and streams != text:
+        text = "\n".join(filter(None, (text, streams)))
     if item.get("error"):
         text = f"[error] {json_text(item['error'])}\n{text}".rstrip()
     text = tool_status_text(text, status)

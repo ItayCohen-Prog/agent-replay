@@ -766,3 +766,58 @@ def test_gemini_can_split_stdout_and_stderr_between_response_and_display(env, ec
         assert "test_failure" in extract_task(idx, "gemini:fixture").categories
         for hit in report.sessions[0].hits:
             assert hit.evidence.count(output) == 1 and "TestCoupon" in hit.evidence
+
+
+def test_cursor_streamed_tool_updates_retain_diagnostics_from_earlier_events(env):
+    import sqlite3
+
+    from session_viewer.sources.cursor import CursorSource, _compact_bubble
+
+    conn, archive, tmp = env
+    calls = [
+        [{"status": "failed"}, {"result": {"stdout": "diagnostic"}}],
+        [{"error": "Permission denied"}],
+        [{"isError": True}, {"status": None, "result": "details"}],
+        [{"metadata": {"exitCode": 2}}, {"result": {"stdout": "log"}}],
+        [{"result": {"value": {"stderr": "1 failed"}}}, {"result": {"value": {"stdout": "latest"}}}],
+        [{"stderr": "No such file"}, {"stdout": "details"}],
+        [{"status": "running"}, {"status": "completed", "is_error": False, "exitCode": 0}],
+    ]
+    with closing(sqlite3.connect(":memory:")) as events:
+        events.execute("CREATE TABLE run_events(run_id,seq,created_at,payload_json)")
+        updates = [
+            {"type": "tool_call", "name": "lint", "call_id": str(i), **event}
+            for i, call in enumerate(calls)
+            for event in call
+        ]
+        updates.append({"type": "assistant", "message": {"content": "Done."}})
+        events.executemany(
+            "INSERT INTO run_events VALUES ('r',?,NULL,?)",
+            [(seq, json.dumps({"message": m})) for seq, m in enumerate(updates)],
+        )
+        records = CursorSource._sdk_run_records(
+            events, {"run_id": "r", "status": "FINISHED"}, "<user_query>Check</user_query>"
+        )
+    rel = "cursor/sdk/streamed.jsonl"
+    write_jsonl(
+        archive.path(rel), [{"rec": "agent", "name": "fixture"}, *(json.loads(r) for r in records)]
+    )
+    index_paths(conn, archive, [CursorSource()], [rel])
+    with closing(Index.open(tmp / "index.db")) as idx:
+        report = mine_index(idx)
+        assert report.hit_counts == {
+            "tool_error": 4,
+            "permission_denied": 1,
+            "test_failure": 1,
+            "missing_path": 1,
+        }
+        logs = [m["text"] for m in idx.messages("cursor-sdk:streamed") if m["kind"] == "tool_result"]
+        assert len(logs) == 6
+        assert logs[0] == "[failed] diagnostic"
+        assert logs[1] == "[error] Permission denied"
+        assert logs[3].startswith("[exit 2]")
+        assert "latest" in logs[4] and "1 failed" in logs[4]
+
+    flags = {"is_error": True, "exitCode": 1}
+    tool = _compact_bubble({"toolFormerData": {"name": "lint", **flags}})["tool"]
+    assert flags.items() <= tool.items()
