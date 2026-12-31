@@ -139,7 +139,9 @@ def _with_evidence(index, hits, category=None, limit=None):
     return result
 
 
-def _scan(index: Index, session_id: str) -> list[FailureHit]:
+def _scan(index: Index, row) -> list[FailureHit]:
+    session_id = row["id"]
+    records_answers = not row["prompts_only"]
     hits = []
     prompt = None
     answered = False
@@ -178,7 +180,7 @@ def _scan(index: Index, session_id: str) -> list[FailureHit]:
                 categories.append(Category.TOOL_ERROR)
         if categories:
             hits.extend(FailureHit(session_id, cat, "", seq, kind, prompt) for cat in categories)
-    if prompt is not None and not answered:
+    if records_answers and prompt is not None and not answered:
         hits.append(
             FailureHit(
                 session_id,
@@ -193,9 +195,10 @@ def _scan(index: Index, session_id: str) -> list[FailureHit]:
 
 
 def mine_session(index: Index, session_id: str, *, evidence: bool = True) -> list[FailureHit]:
-    if index.session(session_id) is None:
+    row = index.session(session_id)
+    if row is None:
         raise KeyError(session_id)
-    hits = _scan(index, session_id)
+    hits = _scan(index, row)
     return _with_evidence(index, hits) if evidence else hits
 
 
@@ -217,12 +220,13 @@ class SignalCache:
             row["content_version"],
             row["updated_at"],
             row["n_messages"],
+            row["prompts_only"],
         )
         with self.lock:
             if key in self.entries:
                 self.entries.move_to_end(key)
                 return self.entries[key]
-        hits = _scan(index, row["id"])
+        hits = _scan(index, row)
         if len(hits) <= 100:
             with self.lock:
                 self.entries[key] = hits
@@ -245,7 +249,7 @@ def mine_index(
     sessions = []
     affected, totals = Counter(), Counter()
     for row in rows:
-        hits = cache.hits(index, row) if cache else _scan(index, row["id"])
+        hits = cache.hits(index, row) if cache else _scan(index, row)
         if category:
             hits = [h for h in hits if h.category == category]
         if hits:

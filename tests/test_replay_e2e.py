@@ -322,3 +322,40 @@ print(json.dumps({{"output":answer}}))
     assert result["comparison"] == {"improved": 1, "regressed": 0, "unchanged": 0, "ungraded": 0}
     assert json.loads(task.read_text()) == draft
     assert not (tmp_path / path).exists()
+
+
+def test_prompt_only_imports_are_searchable_without_inventing_unanswered_turns(env):
+    from agent_replay.mining import mine_session
+    from session_viewer.sources.claude import ClaudeSource
+
+    conn, archive, tmp = env
+    codex = "codex/hosts/windows/history.jsonl"
+    claude = "claude-code/hosts/windows/history.jsonl"
+    write_jsonl(
+        archive.path(codex),
+        [
+            {"session_id": f"fixture-{i}", "ts": 1776518127 + i, "text": f"Research archive topic {i}"}
+            for i in range(5)
+        ],
+    )
+    write_jsonl(
+        archive.path(claude),
+        [
+            {
+                "sessionId": "fixture-claude",
+                "timestamp": 1783066870050,
+                "display": "Research archive history",
+                "project": "/synthetic",
+            }
+        ],
+    )
+    index_paths(conn, archive, [CodexSource(), ClaudeSource()], [claude, codex])
+    with closing(Index.open(tmp / "index.db")) as index:
+        report = mine_index(index)
+        assert report.sessions_scanned == 6 and not report.sessions
+        rows = index.search_sessions("Research")
+        assert len(rows) == 6
+        for item in rows:
+            assert not mine_session(index, item["session_id"])
+            assert extract_task(index, item["session_id"]).categories == []
+    assert "No recurring failures" in cli(tmp, "suggest", "--target", "codex")

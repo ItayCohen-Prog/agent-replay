@@ -12,7 +12,7 @@ agent-replay report --source codex --category test_failure --json
 agent-replay suggest --project "$PROJECT" --minimum 2 --target claude --repo .
 ```
 
-Set `PROJECT` to the exact indexed project. The CLI scans all visible sessions unless you set `--recent`. Hidden mirrors and inherited messages are excluded. The web UI and MCP use 500 recent sessions by default and cap the window at 2,000. Long-lived processes reuse a bounded in-memory cache keyed by index identity, session and content version. No embeddings, labeling calls or second collector are needed.
+Set `PROJECT` to the exact indexed project. The CLI scans all visible sessions unless you set `--recent`. Hidden mirrors and inherited messages are excluded. Prompt-only histories remain searchable and count toward the scanned window, but cannot trigger an incomplete-turn signal. The web UI and MCP use 500 recent sessions by default and cap the window at 2,000. Long-lived processes reuse a bounded in-memory cache keyed by index identity, session and content version. No embeddings, labeling calls or second collector are needed.
 
 | Signal | What triggered it |
 | --- | --- |

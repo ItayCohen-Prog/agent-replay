@@ -40,7 +40,10 @@ def excerpt(text: str | None, limit: int = 240) -> str:
     return clean if len(clean) <= limit else clean[: limit - 1] + "…"
 
 
-_COLUMNS = "id, hidden, source, harness, provider, model, title, project, n_messages, updated_at, content_version"
+_COLUMNS = (
+    "id, hidden, source, harness, provider, model, title, project, n_messages, updated_at, content_version, "
+    "CASE WHEN json_valid(extra) THEN json_extract(extra, '$.prompts_only') END AS prompts_only"
+)
 _VISIBLE = "n_messages > 0 AND hidden=0"
 
 
