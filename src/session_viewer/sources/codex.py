@@ -80,10 +80,36 @@ def strip_envelope(text: str) -> str:
     return body
 
 
+def _tool_output(item: dict) -> tuple[str, bool]:
+    """Read structured and JSON-encoded tool results, never arbitrary nested logs."""
+    out = item.get("output")
+    if isinstance(out, str) and out.lstrip().startswith("{"):
+        try:
+            decoded = orjson.loads(out)
+        except orjson.JSONDecodeError:
+            decoded = None
+        if isinstance(decoded, dict) and any(k in decoded for k in ("content", "output", "stdout", "stderr")):
+            if any(k in decoded for k in ("isError", "is_error", "status")) or tool_exit_code(decoded):
+                out = decoded
+
+    data = out if isinstance(out, dict) else {}
+    failed = any(r.get("isError") is True or r.get("is_error") is True for r in (item, data))
+    body = data.get("content") or data.get("output") or data.get("stdout")
+    if body is not None or data.get("stderr"):
+        text = "\n".join(filter(None, (to_text(body), to_text(data.get("stderr")))))
+    else:
+        text = to_text(out)
+    if code := tool_exit_code(data, item):
+        text = f"[exit {code}]\n{text}".rstrip()
+    for source in (data, item):
+        text = tool_status_text(text, source.get("status"))
+    return text, failed
+
+
 class CodexSource(Source):
     name = SRC
     label = "Codex"
-    parser_version = 10
+    parser_version = 11
 
     def mirror_roots(self) -> list[MirrorRoot]:
         return self._roots(home(".codex"), SRC)
@@ -505,20 +531,7 @@ class CodexSource(Source):
             return
         if pt in ("custom_tool_call_output", "function_call_output", "local_shell_call_output", "tool_search_output"):
             call_id = p.get("call_id") or pid or nid
-            out = p.get("output")
-            failed = False
-            if isinstance(out, dict):
-                failed = out.get("isError") is True or out.get("is_error") is True
-                body = out.get("content") or out.get("output") or out.get("stdout")
-                if body is not None or out.get("stderr"):
-                    text = "\n".join(filter(None, (to_text(body), to_text(out.get("stderr")))))
-                else:
-                    text = to_text(out)
-                text = tool_status_text(text, out.get("status"))
-            else:
-                text = to_text(out)
-            if code := tool_exit_code(out, p):
-                text = f"[exit {code}]\n{text}".rstrip()
+            text, failed = _tool_output(p)
             job.message(sid, Msg("tool_result", text, f"res:{call_id}", author_kind="tool",
                                  tool="error" if failed else None, **base))
             return

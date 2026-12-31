@@ -986,7 +986,7 @@ def test_t3_message_only_prompt_stays_with_its_run(env, clock):
         assert idx.turn_model("t3:fixture-mixed", 0) == "first"
 
 
-def test_codex_exit_codes_survive_structured_and_serialized_outputs(env):
+def test_codex_failures_survive_structured_and_serialized_outputs(env):
     conn, archive, tmp = env
     tid = "aaaa0000-0000-7000-8000-000000000007"
     rel = f"codex/sessions/2026/10/01/rollout-2026-10-01T10-00-00-{tid}.jsonl"
@@ -994,6 +994,12 @@ def test_codex_exit_codes_survive_structured_and_serialized_outputs(env):
         {"output": "lint diagnostics", "metadata": {"exit_code": 1, "duration_seconds": 0.01}},
         {"output": "lint diagnostics", "exit_code": 2},
         {"stdout": "", "stderr": "lint diagnostics", "exitCode": -9},
+        {"content": "lint diagnostics", "isError": True},
+        {"content": "lint diagnostics", "is_error": True},
+        {"content": "lint diagnostics", "status": "failed"},
+        {"content": "lint diagnostics", "isError": False},
+        {"content": "lint diagnostics", "status": "completed"},
+        {"output": "lint diagnostics", "logs": [{"isError": True, "status": "failed"}]},
         {"output": "lint diagnostics", "metadata": {"exit_code": 0}},
         {"output": "lint diagnostics", "exitCode": "0"},
     ]
@@ -1029,9 +1035,9 @@ def test_codex_exit_codes_survive_structured_and_serialized_outputs(env):
     index_paths(conn, archive, [CodexSource()], [rel])
     with closing(Index.open(tmp / "index.db")) as idx:
         report = mine_index(idx)
-        assert report.hit_counts == {"tool_error": 6}
+        assert report.hit_counts == {"tool_error": 12}
         hits = report.sessions[0].hits
-        assert [h.seq for h in hits] == [1, 2, 3, 6, 7, 8]
+        assert [h.seq for h in hits] == [base + i for base in (0, len(results)) for i in range(1, 7)]
         assert all("lint diagnostics" in h.evidence for h in hits)
         assert all(
             h.evidence.startswith(f"[exit {code}]") for h, code in zip(hits[:3], [1, 2, -9], strict=True)
