@@ -1425,7 +1425,8 @@ def test_successful_claude_command_preserves_json_file_contents(env, status_fiel
         assert not mine_index(idx).hit_counts
 
 
-def test_t3_projection_combinations_keep_turns_and_status_together(env):
+@pytest.mark.parametrize("padding", [0, 0.25])
+def test_t3_projection_combinations_keep_turns_and_status_together(env, padding):
     from itertools import product
 
     conn, archive, tmp = env
@@ -1442,15 +1443,15 @@ def test_t3_projection_combinations_keep_turns_and_status_together(env):
                 "runs": [
                     {
                         "run_id": "r1",
-                        "requested_at": 1,
-                        "completed_at": 2,
+                        "requested_at": 1 - padding,
+                        "completed_at": 2 + padding,
                         "model": "original",
                         "status": "interrupted",
                     },
                     {
                         "run_id": "r2",
-                        "requested_at": 3,
-                        "completed_at": 4,
+                        "requested_at": 3 - padding,
+                        "completed_at": 4 + padding,
                         "model": "new",
                         "status": "completed",
                     },
@@ -1601,3 +1602,35 @@ def test_successful_t3_commands_keep_json_stdout_as_display_text(env, legacy):
         (result,) = idx.conn.execute("SELECT text,text_len FROM messages WHERE kind='tool_result'")
         assert tuple(result) == (raw, len(raw))
         assert not mine_index(idx).hit_counts
+
+
+@pytest.mark.parametrize("projection", ["item", "message"])
+def test_t3_recovers_unique_run_intervals_without_guessing_on_overlap(env, projection):
+    conn, archive, tmp = env
+    paths = []
+    for overlap in (False, True):
+        path = f"t3/threads/span-{overlap}.jsonl"
+        paths.append(path)
+        runs = [
+            {"run_id": "r1", "model": "A", "status": "interrupted", "requested_at": 1, "completed_at": 6}
+        ]
+        if overlap:
+            runs.append(
+                {"run_id": "r2", "model": "B", "status": "failed", "requested_at": 1, "completed_at": 6}
+            )
+        rows = [{"rec": "thread", "thread_id": f"span-{overlap}"}, {"rec": "runs", "runs": runs}]
+        for n, role in [(2, "user"), (5, "assistant")]:
+            row = {"rec": projection, "id": str(n), "run_id": None, "p": {"text": role}}
+            if projection == "item":
+                row.update(type=f"{role}_message", ordinal=n, updated_at=n)
+            else:
+                row.update(role=role, created_at=n)
+            rows.append(row)
+        write_jsonl(archive.path(path), rows)
+    index_paths(conn, archive, [T3Source()], paths)
+    with closing(Index.open(tmp / "index.db")) as idx:
+        report = mine_index(idx)
+        assert report.hit_counts == {"turn_aborted": 1, "incomplete": 1}
+        assert report.sessions[0].session_id == "t3:span-False"
+        assert extract_task(idx, "t3:span-False", seq=0).model == "A"
+        assert idx.turn_model("t3:span-True", 0) is None

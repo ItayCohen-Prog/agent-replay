@@ -114,6 +114,45 @@ def _record_time(row, runs):
     return ts
 
 
+def _associate_runs(rows, runs):
+    """Recover missing projection links only for unambiguous run times.
+
+    Run intervals may overlap. Sweep their endpoints once, using an exact
+    role boundary to break ties when two adjacent runs share a timestamp.
+    """
+    events = []
+    for row in rows:
+        if not row.get("run_id"):
+            ts = _record_time(row, runs)
+            if ts is not None:
+                events.append((ts, 1, row))
+    if not events:
+        return
+    boundaries = {}
+    for rid, run in runs.items():
+        start, end = parse_ts(run.get("requested_at")), parse_ts(run.get("completed_at"))
+        if start is not None and end is not None and start <= end:
+            events.extend(((start, 0, rid), (end, 2, rid)))
+        for role, ts in (("user", start), ("assistant", end)):
+            if ts is not None:
+                key = (role, ts)
+                boundaries[key] = rid if key not in boundaries else None
+
+    active = set()
+    for ts, kind, value in sorted(events, key=lambda e: e[:2]):
+        if kind == 0:
+            active.add(value)
+        elif kind == 2:
+            active.discard(value)
+        else:
+            role = value.get("role") or (value.get("type") or "").removesuffix("_message")
+            rid = boundaries.get((role, ts))
+            if rid is None and len(active) == 1:
+                rid = next(iter(active))
+            if rid:
+                value["run_id"] = rid
+
+
 def _timeline(items, messages, runs):
     """Insert message-only rows in the turn stream without reordering ordinal items.
 
@@ -123,26 +162,13 @@ def _timeline(items, messages, runs):
     items.sort(key=lambda x: x.get("ordinal") or 0)
     seen = {(it.get("p") or {}).get("messageId") for it in items}
     missing = [m for m in messages if m["id"] not in seen]
+    _associate_runs(items + missing, runs)
     if not missing:
         yield from items
         return
 
-    # The message projection sometimes omits run_id. Use an exact, unique
-    # run boundary when present, including when the entire run is messages.
-    boundaries = {}
-    for rid, run in runs.items():
-        for role, field in (("user", "requested_at"), ("assistant", "completed_at")):
-            ts = parse_ts(run.get(field))
-            if ts is not None:
-                key = (role, ts)
-                boundaries[key] = rid if key not in boundaries else None
-    linked, unlinked = [], []
-    for m in missing:
-        if not m.get("run_id"):
-            rid = boundaries.get((m.get("role"), parse_ts(m.get("created_at"))))
-            if rid:
-                m = {**m, "run_id": rid}
-        (linked if m.get("run_id") else unlinked).append(m)
+    linked = [m for m in missing if m.get("run_id")]
+    unlinked = [m for m in missing if not m.get("run_id")]
 
     # An unlinked message must be inserted against the complete linked
     # timeline, including answers that exist only in the message projection.
@@ -256,7 +282,7 @@ def _with_run_status(timeline, runs):
 class T3Source(Source):
     name = SRC
     label = "T3 Code"
-    parser_version = 18
+    parser_version = 19
     incremental = False
 
     def watch_paths(self):
