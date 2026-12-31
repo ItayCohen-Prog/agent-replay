@@ -1,0 +1,345 @@
+.rp {
+  height: 100%;
+  overflow: auto;
+  scrollbar-gutter: stable;
+  background: radial-gradient(ellipse 80% 450px at 35% 0, #10131d80, transparent);
+}
+.rp-inner {
+  max-width: 1260px;
+  margin: 0 auto;
+  padding: 36px 48px 72px;
+}
+.rp-row,
+.rp-pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+}
+.rp h1,
+.rp h2,
+.rp p {
+  margin: 0;
+}
+.rp h1,
+.rp h2 {
+  font-family: var(--serif);
+  font-weight: 500;
+  line-height: 1.15;
+}
+.rp h1 {
+  font-size: 38px;
+  letter-spacing: -0.7px;
+}
+.rp h2 {
+  font-size: 24px;
+}
+.rp nav {
+  display: flex;
+  padding: 3px;
+  background: var(--ink-2);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+}
+.rp nav a {
+  color: var(--fog);
+  padding: 5px 18px;
+  border-radius: 6px;
+  text-decoration: none;
+}
+.rp nav a[aria-current],
+.rp nav a:hover {
+  color: var(--bone);
+  background: var(--ink-3);
+}
+.rp nav a[aria-current] {
+  color: var(--ion);
+  background: var(--ion-soft);
+}
+.rp-toolbar {
+  margin: 22px 0 28px;
+  color: var(--fog);
+  font-size: var(--fs-sm);
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 18px;
+}
+.rp-toolbar div {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+.rp select,
+.rp-toolbar button,
+.rp-pager button {
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  padding: 6px 10px;
+  background: var(--ink-1);
+  color: var(--bone-2);
+}
+.rp button:not(:disabled):hover,
+.rp select:hover {
+  color: var(--bone);
+  border-color: var(--fog);
+}
+.rp button:disabled,
+.rp [aria-busy="true"] {
+  opacity: 0.5;
+}
+.rp-columns {
+  display: grid;
+  grid-template-columns: minmax(275px, 28%) 1fr;
+  gap: 4%;
+  align-items: start;
+}
+.rp aside {
+  position: sticky;
+  top: 22px;
+}
+.rp-count {
+  color: var(--fog);
+  margin: 9px 0 20px;
+}
+.rp-count strong {
+  font-size: 16px;
+  color: var(--k-user);
+  font-weight: 500;
+}
+.rp-all,
+.rp-bar {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 10px 12px;
+  border-radius: 6px;
+  color: var(--bone-2);
+}
+.rp-all {
+  display: flex;
+  justify-content: space-between;
+  margin-bottom: 4px;
+}
+.rp-bar:hover,
+.rp-all:hover {
+  background: var(--ink-2);
+}
+.rp aside [aria-pressed="true"] {
+  color: var(--ion);
+  background: var(--ion-soft);
+}
+.rp-bar b,
+.rp-all span,
+.rp-tags,
+.rp code,
+.rp-eyebrow,
+.rp-evidence a,
+.rp time {
+  font: 400 12px/1.5 var(--mono);
+}
+.rp-track {
+  display: block;
+  border-radius: 2px;
+  height: 4px;
+  background: var(--ink-3);
+  margin-top: 7px;
+}
+.rp-track i {
+  display: block;
+  background: var(--k-user);
+  height: 100%;
+  border-radius: inherit;
+  min-width: 2px;
+}
+.rp-bar[aria-pressed="true"] i {
+  background: var(--ion);
+}
+.rp small {
+  display: block;
+  color: var(--fog);
+  font-size: var(--fs-sm);
+  margin: 16px 12px 0;
+}
+.rp-list {
+  min-width: 0;
+}
+.rp-list > .rp-row {
+  margin-bottom: 20px;
+}
+.rp-session,
+.rp-run,
+.rp-rule {
+  margin: 0 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--ink-1);
+  padding: 18px 21px;
+  overflow-wrap: anywhere;
+}
+.rp-title {
+  color: var(--bone);
+  font-size: 16px;
+  font-weight: 570;
+}
+.rp-tags,
+.rp time {
+  color: var(--fog);
+  flex-shrink: 0;
+  max-width: 45%;
+  text-align: right;
+  font-size: 11.5px;
+}
+.rp-evidence {
+  display: flex;
+  gap: 22px;
+  align-items: center;
+  justify-content: space-between;
+  margin: 12px 0 0;
+}
+.rp-evidence div {
+  border-left: 2px solid var(--line-strong);
+  padding-left: 12px;
+  min-width: 0;
+}
+.rp-evidence a {
+  color: var(--k-user);
+}
+.rp-evidence p {
+  color: var(--bone-2);
+  margin-top: 4px;
+  font: 12px/1.6 var(--mono);
+}
+.rp-link,
+.rp-more,
+.rp summary,
+.rp-dialog button {
+  color: var(--ion);
+  font-size: 13px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.rp-more {
+  margin-top: 14px;
+  color: var(--fog);
+}
+.rp-rule {
+  border-color: #28443f;
+  background: #0b181b;
+  margin-bottom: 20px;
+}
+.rp-rule p,
+.rp-run p {
+  margin: 9px 0;
+  color: var(--bone-2);
+  font-size: 15px;
+}
+.rp-eyebrow {
+  color: var(--k-tool);
+  font-size: 11px;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+}
+.rp-rule summary {
+  color: var(--k-tool);
+}
+.rp-run table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 18px 0;
+}
+.rp-run td,
+.rp-run th {
+  text-align: right;
+  padding: 9px;
+  border-bottom: 1px solid var(--line);
+}
+.rp-run td:first-child,
+.rp-run th:first-child {
+  text-align: left;
+  text-transform: capitalize;
+}
+.rp-run td {
+  font: 13px var(--mono);
+}
+.rp-run th {
+  color: var(--fog);
+  font-weight: 400;
+}
+.rp-trials {
+  margin-top: 10px;
+  max-height: 400px;
+  overflow: auto;
+}
+.rp-trials > div {
+  display: grid;
+  grid-template-columns: 80px 1fr 140px 2fr;
+  gap: 15px;
+  border-top: 1px solid var(--line);
+  padding: 10px 0;
+}
+.rp-trials strong {
+  color: var(--k-event);
+}
+.rp-trials [data-status="pass"] {
+  color: var(--k-tool);
+}
+.rp-pager {
+  justify-content: center;
+  margin: 25px 0;
+}
+.rp-empty {
+  text-align: center;
+  padding: 70px 20px;
+  color: var(--fog);
+}
+.rp-empty p {
+  margin: 12px 0;
+}
+.rp code {
+  color: var(--bone-2);
+}
+.rp-dialog {
+  color: var(--bone);
+  width: 560px;
+  padding: 26px;
+  background: var(--ink-2);
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
+  box-shadow: var(--shadow);
+}
+.rp-dialog::backdrop {
+  background: rgb(3 4 9 / 78%);
+}
+.rp-dialog label {
+  display: block;
+  margin: 20px 0 8px;
+}
+.rp-dialog textarea,
+.rp-dialog input {
+  display: block;
+  margin-top: 6px;
+  resize: vertical;
+  width: 100%;
+  color: var(--bone);
+  background: var(--ink-1);
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  padding: 10px 12px;
+  font: inherit;
+}
+.rp-dialog p,
+.rp-dialog span {
+  color: var(--fog);
+  font-size: 13px;
+}
+.rp-dialog .rp-primary {
+  background: var(--ion);
+  border-radius: 6px;
+  padding: 8px 14px;
+  margin-top: 20px;
+  color: var(--abyss);
+  font-size: 14px;
+}
+.rp-dialog .rp-primary:not(:disabled):hover {
+  background: var(--bone);
+  color: var(--abyss);
+}

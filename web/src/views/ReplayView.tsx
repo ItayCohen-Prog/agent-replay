@@ -1,0 +1,345 @@
+import { useEffect, useRef, useState } from "react";
+import { get } from "../api";
+import { sourceLabel } from "../lib/format";
+import { useAsync } from "../lib/hooks";
+import { sessionHref, type Route } from "../lib/router";
+import { ReplayRuns } from "./ReplayRuns";
+import "../styles/replay.css";
+
+interface Hit {
+  category: string;
+  evidence: string;
+  seq: number;
+  prompt_seq: number | null;
+}
+interface Session {
+  session_id: string;
+  title: string;
+  source: string;
+  model: string;
+  project: string;
+  hits: Hit[];
+  hit_count: number;
+}
+interface Signal {
+  category: string;
+  sessions: number;
+  description: string;
+  rule: string;
+}
+interface Report {
+  sources: string[];
+  sessions_scanned: number;
+  sessions_with_failures: number;
+  signals: Signal[];
+  hit_counts: Record<string, number>;
+  sessions: Session[];
+  matching: number;
+}
+interface Draft {
+  id: string;
+  prompt: string;
+}
+const pageSize = 12;
+const labels: Record<string, string> = {
+  test_failure: "Failed tests",
+  user_correction: "User corrections",
+  tool_error: "Tool errors",
+  missing_path: "Missing paths",
+  incomplete: "Unfinished turns",
+  turn_aborted: "Interrupted turns",
+  permission_denied: "Permission issues",
+  context_pressure: "Context compaction",
+  api_error: "Provider errors",
+};
+
+function DraftEditor({ draft }: { draft: Draft }) {
+  const [prompt, setPrompt] = useState(draft.prompt);
+  const [expected, setExpected] = useState("");
+  function save() {
+    const checks = expected.trim() ? [{ kind: "contains", needles: [expected.trim()] }] : [];
+    const content = JSON.stringify({ ...draft, prompt, checks }, null, 2);
+    const link = document.createElement("a");
+    link.download = draft.id + ".json";
+    link.href = URL.createObjectURL(new Blob([content], { type: "application/json" }));
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  }
+  return (
+    <>
+      <label>
+        Prompt
+        <textarea value={prompt} onChange={(e) => setPrompt(e.target.value)} rows={7} maxLength={128000} />
+      </label>
+      <label>
+        Required answer text <span>· optional</span>
+        <input
+          value={expected}
+          onChange={(e) => setExpected(e.target.value)}
+          placeholder="Exact phrase to check, ignoring case"
+        />
+      </label>
+      <p>
+        Review the prompt for private data. For code changes, add starting files and behavioral checks to the
+        downloaded JSON before running it.
+      </p>
+      <button className="rp-primary" disabled={!prompt.trim()} onClick={save}>
+        {expected.trim() ? "Download task" : "Download draft"}
+      </button>
+    </>
+  );
+}
+
+function Editor({ session, seq, close }: { session: string; seq: number; close: () => void }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const draft = useAsync(
+    (signal) => get<Draft>("/replay/draft", { session_id: session, seq }, signal),
+    [session, seq],
+  );
+  useEffect(() => {
+    const el = ref.current!;
+    el.showModal();
+    return () => el.close();
+  }, []);
+  return (
+    <dialog className="rp-dialog" ref={ref} onCancel={close} aria-labelledby="rp-create">
+      <div className="rp-row">
+        <h2 id="rp-create">Create an eval</h2>
+        <button onClick={close} aria-label="Close editor">
+          Close
+        </button>
+      </div>
+      {draft.error ? (
+        <p role="alert">{draft.error.message}</p>
+      ) : draft.data ? (
+        <DraftEditor draft={draft.data} />
+      ) : (
+        <p>Reading turn…</p>
+      )}
+    </dialog>
+  );
+}
+
+function Evidence({
+  session,
+  selected,
+  edit,
+}: {
+  session: Session;
+  selected: string;
+  edit: (seq: number) => void;
+}) {
+  const [more, setMore] = useState(false);
+  const hits = more ? session.hits : session.hits.slice(0, 1);
+  return (
+    <article className="rp-session">
+      <div className="rp-row">
+        <a className="rp-title" href={sessionHref(session.session_id, { seq: session.hits[0].seq })}>
+          {session.title}
+        </a>
+        <span className="rp-tags">
+          {sourceLabel(session.source)}
+          {session.model && "  ·  " + session.model}
+        </span>
+      </div>
+      {hits.map((hit) => (
+        <div className="rp-evidence" key={hit.category + hit.seq}>
+          <div>
+            <a href={sessionHref(session.session_id, { seq: hit.seq })}>
+              #{hit.seq} {!selected && labels[hit.category]}
+            </a>
+            <p dir="auto">{hit.evidence}</p>
+          </div>
+          {hit.prompt_seq != null && (
+            <button className="rp-link" onClick={() => edit(hit.prompt_seq!)}>
+              Create eval
+            </button>
+          )}
+        </div>
+      ))}
+      {session.hits.length > 1 && (
+        <button className="rp-more" onClick={() => setMore(!more)} aria-expanded={more}>
+          {more ? "Show less" : "Show " + (session.hits.length - 1) + " more"}
+        </button>
+      )}
+      {more && session.hit_count > session.hits.length && (
+        <a href={sessionHref(session.session_id)}> See all {session.hit_count} hits in session</a>
+      )}
+    </article>
+  );
+}
+
+function Signals() {
+  const [source, setSource] = useState("");
+  const [recent, setRecent] = useState(500);
+  const [category, setCategory] = useState("");
+  const [offset, setOffset] = useState(0);
+  const [editing, setEditing] = useState<{ session: string; seq: number } | null>(null);
+  function filter(value: string) {
+    setCategory(value);
+    setOffset(0);
+  }
+  const { data, error, loading, reload } = useAsync(
+    (signal) => get<Report>("/replay/report", { source, category, recent, limit: pageSize, offset }, signal),
+    [source, category, recent, offset],
+  );
+  const current = data?.signals.find((s) => s.category === category);
+  return (
+    <>
+      <div className="rp-row rp-toolbar">
+        <div>
+          <select
+            aria-label="Source"
+            value={source}
+            onChange={(e) => {
+              setSource(e.target.value);
+              filter("");
+            }}
+          >
+            <option value="">All sources</option>
+            {data?.sources.map((s) => (
+              <option key={s} value={s}>
+                {sourceLabel(s)}
+              </option>
+            ))}
+          </select>
+          <select
+            aria-label="Scan window"
+            value={recent}
+            onChange={(e) => {
+              setRecent(Number(e.target.value));
+              filter("");
+            }}
+          >
+            {[50, 200, 500, 1000, 2000].map((n) => (
+              <option key={n} value={n}>
+                Latest {n.toLocaleString()} sessions
+              </option>
+            ))}
+          </select>
+          <button onClick={reload} disabled={loading}>
+            {loading ? "Scanning…" : "Refresh"}
+          </button>
+        </div>
+        <span>Signals can include errors the agent later fixed.</span>
+      </div>
+      {error ? (
+        <p role="alert" className="rp-empty">
+          {error.message}
+        </p>
+      ) : (
+        data && (
+          <div className="rp-columns" aria-busy={loading} inert={loading}>
+            <aside>
+              <h2>Failure signals</h2>
+              <div className="rp-count">
+                <strong>{data.sessions_with_failures.toLocaleString()}</strong> of{" "}
+                {data.sessions_scanned.toLocaleString()} sessions flagged
+              </div>
+              <button className="rp-all" aria-pressed={!category} onClick={() => filter("")}>
+                All flagged sessions <span>{data.sessions_with_failures}</span>
+              </button>
+              {data.signals.map((s) => (
+                <button
+                  className="rp-bar"
+                  key={s.category}
+                  aria-pressed={category === s.category}
+                  onClick={() => filter(category === s.category ? "" : s.category)}
+                >
+                  <span className="rp-row">
+                    {labels[s.category]}
+                    <b>{s.sessions}</b>
+                  </span>
+                  <span className="rp-track">
+                    <i style={{ width: (s.sessions / data.sessions_scanned) * 100 + "%" }} />
+                  </span>
+                </button>
+              ))}
+              {data.signals.length > 0 && (
+                <small>
+                  Each session counts once per category. Select a category to see its proposed rule.
+                </small>
+              )}
+            </aside>
+            <section className="rp-list">
+              <div className="rp-row">
+                <h2>{category ? labels[category] : "Flagged sessions"}</h2>
+                <span className="rp-tags">
+                  {data.matching} sessions{current && " · " + data.hit_counts[category] + " hits"}
+                </span>
+              </div>
+              {current && (
+                <div className="rp-rule">
+                  <div className="rp-eyebrow">Suggested rule</div>
+                  <p>{current.rule}</p>
+                  <details>
+                    <summary>How to test it</summary>
+                    <p>
+                      {current.description} Review the evidence first. Compare the rule on a reviewed task
+                      tagged with this signal.
+                    </p>
+                    <code>
+                      agent-replay run task.json --agent solver.py --compare-rule {category} --target codex
+                    </code>
+                  </details>
+                </div>
+              )}
+              {data.sessions.map((s) => (
+                <Evidence
+                  session={s}
+                  selected={category}
+                  key={category + s.session_id}
+                  edit={(seq) => setEditing({ session: s.session_id, seq })}
+                />
+              ))}
+              {!data.matching && (
+                <p className="rp-empty">
+                  {data.sessions_scanned
+                    ? "No matching signals. Try a different source or a wider window."
+                    : "No indexed sessions yet. Run Session Viewer to collect your first archive."}
+                </p>
+              )}
+              {(offset > 0 || data.matching > pageSize) && (
+                <div className="rp-pager">
+                  <button disabled={!offset} onClick={() => setOffset(offset - pageSize)}>
+                    Previous
+                  </button>
+                  {offset + 1}–{Math.min(offset + pageSize, data.matching)} of {data.matching}
+                  <button
+                    disabled={offset + pageSize >= data.matching}
+                    onClick={() => setOffset(offset + pageSize)}
+                  >
+                    Next
+                  </button>
+                </div>
+              )}
+            </section>
+          </div>
+        )
+      )}
+      {editing && <Editor {...editing} close={() => setEditing(null)} />}
+    </>
+  );
+}
+
+export function ReplayView({ route }: { route: Route }) {
+  const runs = route.rest[0] === "runs";
+  return (
+    <div className="rp">
+      <div className="rp-inner">
+        <header className="rp-row">
+          <h1>Agent Replay</h1>
+          <nav aria-label="Agent Replay">
+            <a href="#/replay" aria-current={!runs ? "page" : undefined}>
+              Signals
+            </a>
+            <a href="#/replay/runs" aria-current={runs ? "page" : undefined}>
+              Eval runs
+            </a>
+          </nav>
+        </header>
+        {runs ? <ReplayRuns /> : <Signals />}
+      </div>
+    </div>
+  );
+}

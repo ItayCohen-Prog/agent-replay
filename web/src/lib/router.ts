@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
 
 export interface Route {
-  /** First path segment: map | browse | messages | search | status */
+  /** First path segment: map | browse | messages | search | replay | status */
   view: string;
   /** Remaining decoded path segments. */
   rest: string[];

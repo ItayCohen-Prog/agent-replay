@@ -6,6 +6,7 @@ import { BrowseView } from "./views/browse/BrowseView";
 import { MessagesView } from "./views/MessagesView";
 import { SearchView } from "./views/SearchView";
 import { StatusView } from "./views/StatusView";
+import { ReplayView } from "./views/ReplayView";
 
 // deck.gl is large; load the map on demand.
 const MapView = lazy(() => import("./views/map/MapView"));
@@ -35,6 +36,9 @@ export function App() {
       break;
     case "search":
       body = <SearchView route={route} />;
+      break;
+    case "replay":
+      body = <ReplayView route={route} />;
       break;
     case "status":
       body = <StatusView />;
