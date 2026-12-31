@@ -1,0 +1,141 @@
+"""A solver sees only the reviewed prompt and workspace. Costs are never inferred from model names."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import time
+from typing import Protocol
+
+import httpx
+from pydantic import ValidationError
+
+from .evals import MAX_BYTES, Submission, read_bytes
+from .sandbox import ExecutionError, Sandbox
+
+
+class Adapter(Protocol):
+    name: str
+    fingerprint: str
+
+    def solve(self, prompt: str, files: dict[str, str]) -> Submission: ...
+
+
+def _parse(data: bytes | str) -> Submission:
+    try:
+        return Submission.model_validate_json(data)
+    except ValidationError:
+        raise ExecutionError("invalid submission JSON or workspace") from None
+
+
+class Script:
+    def __init__(self, path: Path, sandbox: Sandbox):
+        self.sandbox = sandbox
+        self.code = read_bytes(path).decode()
+        self.fingerprint = hashlib.sha256(self.code.encode()).hexdigest()
+        self.name = path.stem
+
+    def solve(self, prompt, files):
+        data = self.sandbox.run(role="solver", code=self.code, prompt=prompt, files=files)
+        return _parse(data)
+
+
+class Imported:
+    def __init__(self, path: Path):
+        data = read_bytes(path)
+        self.fingerprint = hashlib.sha256(data).hexdigest()
+        self.name = "import/" + path.stem
+        self.submission = _parse(data)
+
+    def solve(self, prompt, files):
+        return self.submission
+
+
+_SYSTEM = """Solve the user's task using the provided text files. Return one JSON object:
+{"output": "your answer", "files": {"relative/path": "complete new file contents"}}
+Include only new or modified files. Follow applicable repository instructions.
+Do not wrap the object in Markdown."""
+
+
+class Chat:
+    """Single-turn chat/completions adapter with explicit endpoint, opt-in credentials and rates."""
+
+    def __init__(
+        self, endpoint: str, model: str, timeout: int, rates: tuple[float, float] | None = None
+    ):
+        url = httpx.URL(endpoint)
+        if (
+            (
+                url.scheme != "https"
+                and not (url.scheme == "http" and url.host in {"localhost", "127.0.0.1", "::1"})
+            )
+            or url.userinfo
+            or url.query
+            or not url.host
+        ):
+            raise ValueError("use HTTPS or loopback HTTP without credentials or query parameters")
+        self.endpoint = endpoint
+        self.name = model
+        self.timeout = timeout
+        self.rates = rates
+        self.fingerprint = hashlib.sha256(
+            json.dumps([endpoint, model, _SYSTEM, rates]).encode()
+        ).hexdigest()
+
+    def solve(self, prompt, files):
+        headers = {}
+        if key := os.environ.get("AGENT_REPLAY_API_KEY"):
+            headers["Authorization"] = f"Bearer {key}"
+        body = {
+            "model": self.name,
+            "messages": [
+                {"role": "system", "content": _SYSTEM},
+                {
+                    "role": "user",
+                    "content": json.dumps({"prompt": prompt, "files": files}, ensure_ascii=False),
+                },
+            ],
+            "response_format": {"type": "json_object"},
+        }
+        raw = bytearray()
+        started = time.monotonic()
+        try:
+            with httpx.stream(
+                "POST",
+                self.endpoint,
+                headers=headers,
+                json=body,
+                timeout=self.timeout,
+                trust_env=False,
+                follow_redirects=False,
+            ) as response:
+                response.raise_for_status()
+                for chunk in response.iter_bytes():
+                    if time.monotonic() - started > self.timeout:
+                        raise TimeoutError("provider exceeded wall time")
+                    raw.extend(chunk)
+                    if len(raw) > MAX_BYTES:
+                        raise ExecutionError("provider response exceeded 2 MiB")
+            result = json.loads(raw)
+            payload = json.loads(result["choices"][0]["message"]["content"])
+            # Model-generated cost and time fields are untrusted. Only use provider counters.
+            cost = None
+            usage = result.get("usage") or {}
+            if self.rates and all(
+                type(usage.get(k)) is int and usage[k] >= 0
+                for k in ("prompt_tokens", "completion_tokens")
+            ):
+                cost = (
+                    usage["prompt_tokens"] * self.rates[0] + usage["completion_tokens"] * self.rates[1]
+                ) / 1_000_000
+            return Submission(
+                output=payload.get("output", ""), files=payload.get("files", {}), cost_usd=cost
+            )
+        except httpx.TimeoutException:
+            raise TimeoutError("provider timed out") from None
+        except httpx.HTTPStatusError as e:
+            raise ExecutionError(f"provider returned HTTP {e.response.status_code}") from None
+        except (httpx.HTTPError, ValueError, TypeError, IndexError, AttributeError, KeyError):
+            raise ExecutionError("invalid provider response or connection error") from None
