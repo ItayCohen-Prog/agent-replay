@@ -1210,3 +1210,39 @@ def test_late_t3_updates_do_not_move_a_later_answer_before_its_prompt(env, updat
         assert [(m["kind"], m["final"]) for m in idx.messages(sid)] == [("user", 0), ("output", 1)] * 2
         assert [extract_task(idx, sid, seq=i).model for i in (0, 2)] == ["A", "B"]
         assert mine_index(idx).sessions_with_failures == 0
+
+
+@pytest.mark.parametrize("serialized", [True, False])
+def test_encoded_tool_failures_and_successful_delegations_have_the_same_outcomes(env, serialized):
+    from session_viewer.sources.cursor import CursorSource, _compact_bubble
+
+    conn, archive, tmp = env
+    path = "cursor/ide/encoded.jsonl"
+    rows = [{"type": 1, "text": "Check the workspace"}]
+    for result in [
+        {"status": "failed", "value": {"stdout": "diagnostic"}},
+        {"isError": True, "content": "diagnostic"},
+        {"is_error": True, "content": "diagnostic"},
+        {"exitCode": 1, "value": {"stdout": "diagnostic"}},
+        {"status": "completed", "value": {"stdout": "diagnostic"}},
+        {"content": "diagnostic", "logs": [{"isError": True}]},
+    ]:
+        for name in ("Read", "Task"):
+            tool = {"name": name, "result": json.dumps(result) if serialized else result}
+            rows.append({"type": 2, "toolFormerData": tool})
+    rows.append({"type": 2, "text": "Done."})
+    write_jsonl(
+        archive.path(path),
+        [
+            {"rec": "composer", "id": "encoded"},
+            *[_compact_bubble({**row, "bubbleId": f"b{i}"}) for i, row in enumerate(rows)],
+        ],
+    )
+    index_paths(conn, archive, [CursorSource()], [path])
+    with closing(Index.open(tmp / "index.db")) as idx:
+        report = mine_index(idx)
+        assert report.hit_counts == {"tool_error": 8}
+        assert all("diagnostic" in hit.evidence for hit in report.sessions[0].hits)
+        assert (
+            idx.conn.execute("SELECT count(*) FROM messages WHERE direction='reply'").fetchone()[0] == 2
+        )

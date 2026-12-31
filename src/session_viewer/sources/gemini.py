@@ -16,7 +16,8 @@ import re
 import orjson
 
 from ..archive import MirrorRoot
-from ..model import Msg, json_text, parse_ts, to_text, tool_exit_code, tool_status_text
+from ..model import (Msg, json_text, parse_ts, to_text,
+                     tool_exit_code, tool_failure_status, tool_result_envelope, tool_status_text)
 from .base import HostImport, ParseJob, Source, home
 
 SRC = "gemini"
@@ -125,16 +126,18 @@ class GeminiSource(Source):
         name = tc.get("name") or "tool"
         args = tc.get("args") or {}
         out_parts = []
-        status = tc.get("status")
-        code = tool_exit_code(tc)
+        display = tool_result_envelope(tc.get("resultDisplay"))
+        status = tool_failure_status(tc, display)
+        code = tool_exit_code(tc, display)
         for r in tc.get("result") or []:
             resp = ((r or {}).get("functionResponse") or {}).get("response") if isinstance(r, dict) else None
+            resp = tool_result_envelope(resp)
             if isinstance(resp, dict):
-                code = code or tool_exit_code(resp, resp.get("output"))
-                if resp.get("error") or resp.get("isError") is True or resp.get("is_error") is True:
-                    status = "error"
-                out_parts.append(to_text(resp.get("output") if "output" in resp else resp.get("error") or resp))
-        output = "\n".join(p for p in out_parts if p) or to_text(tc.get("resultDisplay"))
+                result = tool_result_envelope(resp.get("output"))
+                code = code or tool_exit_code(resp, result)
+                status = status or tool_failure_status(resp, result)
+                out_parts.append(to_text(result if result is not None else resp.get("error") or resp))
+        output = "\n".join(p for p in out_parts if p) or to_text(display)
         tbase = {**base, "ts": parse_ts(tc.get("timestamp")) or base["ts"]}
         if output.startswith("Subagent '"):
             # Gemini CLI sub-agents (cli_help, codebase_investigator, …) run as tools.

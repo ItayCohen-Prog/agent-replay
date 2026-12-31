@@ -24,7 +24,8 @@ from pathlib import Path
 import orjson
 
 from ..archive import MirrorRoot
-from ..model import Msg, json_text, parse_ts, provider_for_model, to_text, tool_exit_code, tool_status_text
+from ..model import (Msg, json_text, parse_ts, provider_for_model, to_text,
+                     tool_exit_code, tool_failure_status, tool_result_envelope, tool_status_text)
 from .base import ExportContext, HostImport, ParseJob, Source, home
 
 SRC = "codex"
@@ -82,16 +83,7 @@ def strip_envelope(text: str) -> str:
 
 def _tool_output(item: dict) -> tuple[str, bool]:
     """Read structured and JSON-encoded tool results, never arbitrary nested logs."""
-    out = item.get("output")
-    if isinstance(out, str) and out.lstrip().startswith("{"):
-        try:
-            decoded = orjson.loads(out)
-        except orjson.JSONDecodeError:
-            decoded = None
-        if isinstance(decoded, dict) and any(k in decoded for k in ("content", "output", "stdout", "stderr")):
-            if any(k in decoded for k in ("isError", "is_error", "status")) or tool_exit_code(decoded):
-                out = decoded
-
+    out = tool_result_envelope(item.get("output"))
     data = out if isinstance(out, dict) else {}
     failed = any(r.get("isError") is True or r.get("is_error") is True for r in (item, data))
     body = data.get("content") or data.get("output") or data.get("stdout")
@@ -101,8 +93,8 @@ def _tool_output(item: dict) -> tuple[str, bool]:
         text = to_text(out)
     if code := tool_exit_code(data, item):
         text = f"[exit {code}]\n{text}".rstrip()
-    for source in (data, item):
-        text = tool_status_text(text, source.get("status"))
+    if not failed:
+        text = tool_status_text(text, tool_failure_status(data, item))
     return text, failed
 
 

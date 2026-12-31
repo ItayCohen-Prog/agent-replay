@@ -24,7 +24,8 @@ from pathlib import Path
 
 import orjson
 
-from ..model import Msg, json_text, parse_ts, provider_for_model, to_text, tool_exit_code, tool_status_text
+from ..model import (Msg, json_text, parse_ts, provider_for_model, to_text,
+                     tool_exit_code, tool_failure_status, tool_result_envelope, tool_status_text)
 from .base import ExportContext, HostImport, ParseJob, Source, home
 
 SRC = "t3"
@@ -644,12 +645,11 @@ class T3Source(Source):
                                      tool=short, **mk, **base))
             else:
                 job.message(sid, Msg("tool_call", json_text(inp), nid, tool=name, **mk, **base))
-            out = ip.get("output")
+            out = tool_result_envelope(ip.get("output"))
             code = tool_exit_code(ip, out)
-            if out is not None or failure or code:
+            status = tool_failure_status(out, ip, it)
+            if out is not None or status or code:
                 text = to_text(out.get("content") if isinstance(out, dict) and "content" in out else out)
-                if isinstance(out, dict) and (out.get("isError") is True or out.get("is_error") is True):
-                    text = f"[error] {text}".rstrip()
                 if code:
                     text = f"[exit {code}]\n{text}".rstrip()
                 job.message(sid, Msg("tool_result", tool_status_text(text, status), f"{nid}:out",
@@ -661,8 +661,10 @@ class T3Source(Source):
             job.message(sid, Msg("agent", (f"**{title}**\n\n" if title else "") + prompt, nid, direction="out",
                                  recipient=ip.get("driver") or "sub-agent", link_session=child, tool="subagent",
                                  **mk, **base))
-            result = to_text(ip.get("result"))
-            if failure:
+            out = tool_result_envelope(ip.get("result"))
+            result = to_text(out)
+            status = tool_failure_status(out, ip, it)
+            if status:
                 job.message(sid, Msg("tool_result", tool_status_text(result, status), f"{nid}:result",
                                      author_kind="tool", tool="subagent", link_session=child, **base))
             elif result:
@@ -772,17 +774,8 @@ class T3Source(Source):
         it = p.get("itemType")
         name = data.get("toolName") or it or "tool"
         inp = data.get("input")
-        result = data.get("result")
-        # Earlier T3 versions kept terminal status on the activity, item or result.
-        status = None
-        for record in (p, data, item, result, item.get("result")):
-            if not isinstance(record, dict):
-                continue
-            if record.get("isError") is True or record.get("is_error") is True or record.get("error"):
-                status = "error"
-                break
-            if tool_status_text("", record.get("status")):
-                status = record["status"]
+        result = tool_result_envelope(data.get("result"))
+        status = tool_failure_status(p, data, item, result, tool_result_envelope(item.get("result")))
         if inp is None and item:
             # Codex items carry their own input and output.
             if it == "command_execution":

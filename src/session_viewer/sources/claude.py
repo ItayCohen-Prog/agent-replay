@@ -21,7 +21,8 @@ from pathlib import Path
 import orjson
 
 from ..archive import MirrorRoot
-from ..model import Msg, json_text, parse_ts, to_text, tool_exit_code, tool_status_text
+from ..model import (Msg, json_text, parse_ts, to_text,
+                     tool_exit_code, tool_failure_status, tool_result_envelope, tool_status_text)
 from .base import HostImport, ParseJob, Source, home
 
 SRC = "claude-code"
@@ -403,14 +404,15 @@ class ClaudeSource(Source):
                 if not isinstance(b, dict) or b.get("type") != "tool_result":
                     continue
                 tid = b.get("tool_use_id") or f"{uuid}:{i}"
-                text = to_text(b.get("content"))
+                result = tool_result_envelope(b.get("content"))
+                text = to_text(result)
                 common = {**base, "global_key": f"claude:res:{tid}"}
                 call = agent_calls.get(tid)
                 child = None
                 if call == "agent" and tur.get("agentId"):
                     child = f"claude:{self._native(sid)}:{tur['agentId']}"
-                status = "error" if b.get("is_error") else tur.get("status")
-                code = tool_exit_code(tur, b)
+                status = tool_failure_status(b, tur, result)
+                code = tool_exit_code(tur, b, result)
                 if code:
                     text = f"[exit {code}]\n{text}".rstrip()
                 if code or tool_status_text("", status):

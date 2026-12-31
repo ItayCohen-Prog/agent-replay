@@ -177,6 +177,37 @@ def to_text(value) -> str:
         return str(value)
 
 
+def tool_result_envelope(value):
+    """Decode at most one explicit result envelope, leaving ordinary JSON logs alone."""
+    if not isinstance(value, str) or not value.lstrip().startswith("{"):
+        return value
+    import orjson
+
+    try:
+        obj = orjson.loads(value)
+    except orjson.JSONDecodeError:
+        return value
+    if not isinstance(obj, dict):
+        return value
+    if not any(k in obj for k in ("content", "output", "value", "stdout", "stderr", "text", "error")):
+        return value
+    if any(k in obj for k in ("isError", "is_error", "status", "error")) or tool_exit_code(obj):
+        return obj
+    return value
+
+
+def tool_failure_status(*records) -> str | None:
+    """An explicit failure in a result takes precedence over a completed wrapper."""
+    for data in records:
+        if not isinstance(data, dict):
+            continue
+        if data.get("isError") is True or data.get("is_error") is True or data.get("error"):
+            return "error"
+        if tool_status_text("", data.get("status")):
+            return data["status"]
+    return None
+
+
 def tool_exit_code(*records) -> int | None:
     """Find a nonzero process exit before a result envelope is flattened for display."""
     for record in records:

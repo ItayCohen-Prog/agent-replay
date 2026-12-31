@@ -33,7 +33,8 @@ from urllib.parse import unquote, urlparse
 import orjson
 
 from ..archive import MirrorRoot
-from ..model import Msg, json_text, parse_ts, to_text, tool_exit_code, tool_status_text
+from ..model import (Msg, json_text, parse_ts, to_text,
+                     tool_exit_code, tool_failure_status, tool_result_envelope, tool_status_text)
 from .base import ExportContext, HostImport, ParseJob, Source, home
 
 SRC = "cursor"
@@ -292,7 +293,7 @@ def store_meta(con: sqlite3.Connection) -> dict:
 class CursorSource(Source):
     name = SRC
     label = "Cursor"
-    parser_version = 8
+    parser_version = 9
 
     def is_incremental(self, rel: str) -> bool:
         # IDE composer files are append-only logs where a bubble's latest copy wins.
@@ -1234,24 +1235,15 @@ def _compact_cli_content(content):
 
 def _tool_outcome(item: dict) -> tuple[str, bool]:
     """Cursor can carry the status alongside the result or inside its envelope."""
-    res = item.get("result")
-    text = _result_text(res)
-    failed = False
+    res = tool_result_envelope(item.get("result"))
     value = res.get("value") if isinstance(res, dict) else None
-    for data in (item, res, value):
-        if not isinstance(data, dict):
-            continue
-        status = data.get("status")
-        if data.get("isError") is True or data.get("is_error") is True or data.get("error"):
-            status = "error"
-        if tool_status_text("", status):
-            failed = True
-            text = tool_status_text(text, status)
+    status = tool_failure_status(res, value, item)
+    text = tool_status_text(_result_text(res), status)
     if item.get("error"):
         text = f"[error] {json_text(item['error'])}\n{_result_text(res)}".rstrip()
     if code := tool_exit_code(item, res, value):
         return f"[exit {code}]\n{text}".rstrip(), True
-    return text, failed
+    return text, status is not None
 
 
 def _result_text(res) -> str:
@@ -1284,6 +1276,7 @@ def _result_text(res) -> str:
 
 def _task_result(res) -> str:
     """The sub-agent's final answer from an SDK task result (which embeds the whole run)."""
+    res = tool_result_envelope(res)
     val = res.get("value") if isinstance(res, dict) else None
     steps = val.get("conversationSteps") if isinstance(val, dict) else None
     if isinstance(steps, list):
