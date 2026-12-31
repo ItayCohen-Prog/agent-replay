@@ -28,7 +28,7 @@ def mask(text: str | None) -> str:
     """Mask before clipping. Snippets can still contain private information."""
     text = re.sub(r"(?i)\bBearer\s+[^\s,;]+", "Bearer [redacted]", text or "")
     text = re.sub(
-        r"""(?i)(["']?[\w-]*(?:password|token|secret|api[_-]?key)["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)""",
+        r"""(?i)(?<![\w-])(["']?[\w-]*(?:password|token|secret|api[_-]?key)["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)""",
         r"\1[redacted]",
         text,
     )
@@ -77,7 +77,7 @@ class Index:
 
     def messages(self, session_id: str):
         return self.conn.execute(
-            "SELECT seq, kind, final, tool, text "
+            "SELECT seq, kind, final, tool, CASE WHEN kind!='output' THEN text END AS text "
             "FROM messages WHERE session_id=? AND inherited=0 "
             "AND kind IN ('user','tool_result','event','output') ORDER BY seq, id",
             (session_id,),

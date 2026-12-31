@@ -26,6 +26,9 @@ web/dist/
 .env.*
 !.env.example
 config.toml
+.agent-replay/
+eval-*.json
+*.db-journal
 
 # Editors and OS
 .idea/
