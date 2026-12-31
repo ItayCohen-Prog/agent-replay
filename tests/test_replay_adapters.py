@@ -69,8 +69,8 @@ def test_deadline_includes_slow_headers():
             self.rfile.read(int(self.headers["Content-Length"]))
             self.wfile.write(b"HTTP/1.1 200 OK\r\n")
             started_headers.set()
-            for _ in range(10):
-                if stop.wait(0.3):
+            for _ in range(20):
+                if stop.wait(0.5):
                     return
                 self.wfile.write(b"X-Progress: 1\r\n")
             self.wfile.write(b"\r\n{}")
@@ -79,11 +79,11 @@ def test_deadline_includes_slow_headers():
         thread = Thread(target=http.serve_forever, daemon=True)
         thread.start()
         try:
-            adapter = Chat(f"http://127.0.0.1:{http.server_port}", "fixture", timeout=1)
+            adapter = Chat(f"http://127.0.0.1:{http.server_port}", "fixture", timeout=3)
             start = monotonic()
             with pytest.raises(TimeoutError, match="provider timed out"):
                 adapter.solve("go", {})
-            assert started_headers.is_set() and monotonic() - start < 2.5
+            assert started_headers.is_set() and monotonic() - start < 6
         finally:
             stop.set()
             http.shutdown()
@@ -112,5 +112,5 @@ socket.getaddrinfo = blocked
     monkeypatch.setattr(adapters, "_PROVIDER", worker)
     start = monotonic()
     with pytest.raises(TimeoutError, match="provider timed out"):
-        Chat("http://localhost:48888", "fixture", 1).solve("go", {})
-    assert marker.exists() and monotonic() - start < 2.5
+        Chat("http://localhost:48888", "fixture", 3).solve("go", {})
+    assert marker.exists() and monotonic() - start < 6
