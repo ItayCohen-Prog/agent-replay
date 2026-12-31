@@ -75,6 +75,7 @@ class FailureHit:
     seq: int
     kind: str
     prompt_seq: int | None
+    model: str | None = None
 
 
 @dataclass
@@ -84,7 +85,6 @@ class SessionFailures:
     source: str
     hits: list[FailureHit] = field(default_factory=list)
     project: str = ""
-    model: str = ""
 
 
 @dataclass
@@ -131,7 +131,6 @@ class FailureReport:
                     session_id=session.session_id,
                     title=session.title,
                     source=session.source,
-                    model=session.model,
                     project=session.project,
                     hits=[asdict(h) for h in hits[:12]],
                     hit_count=len(hits),
@@ -144,6 +143,7 @@ def _with_evidence(index, hits, category=None, limit=None):
     # Cache entries contain signal locations only. Do not mutate shared hit lists.
     result = list(hits)
     messages = {}
+    models = {}
     for i, hit in enumerate(hits):
         if category and hit.category != category:
             continue
@@ -151,7 +151,11 @@ def _with_evidence(index, hits, category=None, limit=None):
             if not limit:
                 break
             limit -= 1
+        if hit.prompt_seq is not None and hit.prompt_seq not in models:
+            models[hit.prompt_seq] = index.turn_model(hit.session_id, hit.prompt_seq)
+        hit = replace(hit, model=models.get(hit.prompt_seq))
         if hit.evidence:
+            result[i] = hit
             continue
         if hit.seq not in messages:
             messages[hit.seq] = index.masked_message(hit.session_id, hit.seq, hit.kind)
@@ -296,7 +300,6 @@ def mine_index(
                     row["source"],
                     hits,
                     excerpt(row["project"]),
-                    excerpt(row["model"]),
                 )
             )
     sessions.sort(key=lambda s: -len(s.hits))

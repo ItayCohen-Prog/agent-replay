@@ -88,6 +88,22 @@ class Index:
             (session_id,),
         )
 
+    def turn_model(self, session_id: str, prompt_seq: int) -> str | None:
+        """Use only this turn's last recorded respondent, never a later session majority."""
+        model = None
+        rows = self.conn.execute(
+            "SELECT kind,model FROM messages WHERE session_id=? AND inherited=0 AND seq>? "
+            "AND (kind IN ('user','tool_call','output') OR (kind='agent' AND direction='in')) "
+            "ORDER BY seq,id",
+            (session_id, prompt_seq),
+        )
+        for row in rows:
+            if row["kind"] in ("user", "agent"):
+                break
+            if row["model"] and row["model"] != "<synthetic>":
+                model = row["model"]
+        return excerpt(model) or None
+
     def masked_message(self, session_id: str, seq: int, kind: str) -> str:
         row = self.conn.execute(
             "SELECT text FROM messages WHERE session_id=? AND seq=? AND kind=? AND inherited=0",

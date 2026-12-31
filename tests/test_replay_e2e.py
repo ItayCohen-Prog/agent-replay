@@ -404,3 +404,26 @@ def test_report_extracts_the_original_request_for_a_correction(tmp_path):
     task = json.loads(cli(tmp_path, "extract", "claude:fixture-tool-error", "--seq", "0"))
     assert task["prompt"] == "Fix the JSON parser in parse.py."
     assert "user_correction" in task["categories"]
+
+
+def test_turn_provenance_does_not_follow_later_model_switches(env):
+    from session_viewer.sources.gemini import GeminiSource
+
+    conn, archive, tmp = env
+    rel = "gemini/tmp/fixture/chats/session-test-00000001.json"
+    messages = [
+        {"type": "user", "content": "Fix unit tests"},
+        {"type": "gemini", "model": "model-A", "content": "Done"},
+        {"type": "user", "content": "That's wrong. Try again."},
+        {"type": "gemini", "model": "model-B", "content": "Checking again"},
+        {"type": "gemini", "model": "model-B", "content": "Fixed"},
+    ]
+    write_jsonl(archive.path(rel), [{"sessionId": "fixture", "messages": messages}])
+    index_paths(conn, archive, [GeminiSource()], [rel])
+    sid = "gemini:fixture"
+    with closing(Index.open(tmp / "index.db")) as idx:
+        assert idx.session(sid)["model"] == "model-B"
+        (hit,) = mine_index(idx).sessions[0].hits
+        assert hit.prompt_seq == 0 and hit.model == "model-A"
+        assert extract_task(idx, sid, seq=0).model == "model-A"
+        assert extract_task(idx, sid, seq=2).model == "model-B"

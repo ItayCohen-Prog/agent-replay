@@ -142,7 +142,7 @@ def draft_fields(index: Index, session_id: str, *, seq: int | None = None) -> di
         prompt=prompt,
         source=row["source"],
         harness=mask(row["harness"]) or None,
-        model=mask(row["model"]) or None,
+        model=index.turn_model(session_id, seq),
         categories=sorted({h.category for h in hits if h.prompt_seq == seq}),
     )
 

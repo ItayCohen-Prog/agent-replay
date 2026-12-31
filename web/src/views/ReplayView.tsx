@@ -11,12 +11,12 @@ interface Hit {
   evidence: string;
   seq: number;
   prompt_seq: number | null;
+  model: string | null;
 }
 interface Session {
   session_id: string;
   title: string;
   source: string;
-  model: string;
   project: string;
   hits: Hit[];
   hit_count: number;
@@ -156,10 +156,7 @@ function Evidence({
         <a className="rp-title" href={sessionHref(session.session_id, { seq: session.hits[0].seq })}>
           {session.title}
         </a>
-        <span className="rp-tags">
-          {sourceLabel(session.source)}
-          {session.model && "  ·  " + session.model}
-        </span>
+        <span className="rp-tags">{sourceLabel(session.source)}</span>
       </div>
       {hits.map((hit) => (
         <div className="rp-evidence" key={hit.category + hit.seq}>
@@ -167,6 +164,7 @@ function Evidence({
             <a href={sessionHref(session.session_id, { seq: hit.seq })}>
               #{hit.seq} {!selected && labels[hit.category]}
             </a>
+            {hit.model && <span className="rp-tags"> · {hit.model}</span>}
             <p dir="auto">{hit.evidence}</p>
           </div>
           {hit.prompt_seq != null && (
