@@ -687,3 +687,44 @@ def test_separate_error_stream_keeps_main_output_and_test_failure(env, serialize
             assert "test_failure" in extract_task(idx, session.session_id).categories
             for hit in session.hits:
                 assert output in hit.evidence and "TestCoupon" in hit.evidence
+
+
+@pytest.mark.parametrize("kind", ["command_execution", "dynamic_tool"])
+def test_t3_completed_wrapper_keeps_structured_failure_flags(env, kind):
+    conn, archive, tmp = env
+    path = "t3/threads/flags.jsonl"
+    rows = [
+        {"rec": "thread", "thread_id": "flags"},
+        {"rec": "item", "id": "u", "type": "user_message", "ordinal": 0, "p": {"text": "Run checks"}},
+    ]
+    flags = [
+        {"isError": True},
+        {"is_error": True},
+        {"exitCode": 1},
+        {"status": "failed"},
+        {"status": "completed", "isError": False, "exitCode": 0},
+    ]
+    for n, flag in enumerate(flags, 1):
+        rows.append(
+            {
+                "rec": "item",
+                "id": str(n),
+                "type": kind,
+                "status": "completed",
+                "ordinal": n,
+                "p": {
+                    "input": "check",
+                    "toolName": "check",
+                    "output": {**flag, "content": "diagnostic"},
+                },
+            }
+        )
+    rows.append(
+        {"rec": "item", "id": "a", "type": "assistant_message", "ordinal": 6, "p": {"text": "Done"}}
+    )
+    write_jsonl(archive.path(path), rows)
+    index_paths(conn, archive, [T3Source()], [path])
+    with closing(Index.open(tmp / "index.db")) as idx:
+        report = mine_index(idx)
+        assert report.hit_counts == {"tool_error": 4}
+        assert all("diagnostic" in hit.evidence for hit in report.sessions[0].hits)

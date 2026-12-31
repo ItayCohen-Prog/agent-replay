@@ -612,3 +612,77 @@ def test_duplicate_projection_keeps_best_run_link_before_time_inference(env, lin
         assert extract_task(idx, sid, seq=2).prompt == "Fix price"
         assert extract_task(idx, sid, seq=5).prompt == "Edit README"
         assert len(list(idx.messages(sid))) == 5
+
+
+@pytest.mark.parametrize("projection", ["item", "message"])
+def test_resumed_v1_history_keeps_unlinked_new_turns_without_repeating_imports(env, projection):
+    conn, archive, tmp = env
+    path = "t3/threads/migrated.jsonl"
+    rows = [
+        {"rec": "thread", "thread_id": "migrated", "payload": {"historyOrigin": "v1_import"}},
+        {
+            "rec": "legacy_message",
+            "message_id": "old",
+            "role": "user",
+            "text": "Update README",
+            "created_at": 1,
+            "model": "earlier",
+        },
+        {
+            "rec": "legacy_message",
+            "message_id": "oa",
+            "role": "assistant",
+            "text": "Done",
+            "created_at": 2,
+        },
+        {"rec": "message", "id": "old", "role": "user", "created_at": 1, "p": {"text": "Update README"}},
+        {
+            "rec": "item",
+            "id": "old-answer",
+            "type": "assistant_message",
+            "ordinal": 0,
+            "updated_at": 2,
+            "p": {"text": "Done"},
+        },
+        {
+            "rec": "runs",
+            "runs": [
+                {
+                    "run_id": "r",
+                    "requested_at": 3,
+                    "completed_at": 5,
+                    "status": "completed",
+                    "model": "later",
+                }
+            ],
+        },
+        {
+            "rec": "item",
+            "id": "test",
+            "type": "command_execution",
+            "ordinal": 2,
+            "run_id": "r",
+            "p": {"input": "pytest", "exitCode": 1, "output": "1 failed"},
+        },
+    ]
+    for i, role, text in ((3, "user", "Fix price rounding"), (5, "assistant", "Retried")):
+        row = {"rec": projection, "id": str(i), "run_id": None, "p": {"text": text}}
+        if projection == "item":
+            row.update(type=f"{role}_message", updated_at=i, ordinal=i - 2)
+        else:
+            row.update(role=role, created_at=i)
+        rows.append(row)
+    write_jsonl(archive.path(path), rows)
+    index_paths(conn, archive, [T3Source()], [path])
+    with closing(Index.open(tmp / "index.db")) as idx:
+        sid = "t3:migrated"
+        assert [(row["kind"], row["final"]) for row in idx.messages(sid)] == [
+            ("user", 0),
+            ("output", 1),
+            ("user", 0),
+            ("tool_result", 0),
+            ("output", 1),
+        ]
+        task = extract_task(idx, sid)
+        assert (task.prompt, task.model) == ("Fix price rounding", "later")
+        assert idx.turn_model(sid, 0) == "earlier"

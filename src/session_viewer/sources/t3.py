@@ -184,7 +184,6 @@ def _timeline(items, messages, runs):
     its creation, so a global sort on updated_at can move a tool past the next turn.
     """
     items.sort(key=lambda x: x.get("ordinal") or 0)
-    _associate_runs(items + messages, runs)
     if not messages:
         yield from items
         return
@@ -333,7 +332,7 @@ def _with_run_status(timeline, runs):
 class T3Source(Source):
     name = SRC
     label = "T3 Code"
-    parser_version = 21
+    parser_version = 22
     incremental = False
 
     def watch_paths(self):
@@ -680,12 +679,15 @@ class T3Source(Source):
                 legacy_ids.add(d.get("message_id"))
         imported = p.get("historyOrigin") == "v1_import"
 
-        def keep(row):
-            return not (imported and legacy and not row.get("run_id"))
-
         _merge_projections(items.values(), messages)
-        stream = [it for it in items.values() if keep(it)]
-        fallback = [m for m in messages.values() if keep(m) and m["id"] not in legacy_ids]
+        stream = [it for it in items.values() if (it.get("p") or {}).get("messageId") not in legacy_ids]
+        fallback = [m for m in messages.values() if m["id"] not in legacy_ids]
+        _associate_runs(stream + fallback, runs)
+        if imported and legacy:
+            # The old projected copy has no run IDs. Only discard it after
+            # resolving rows belonging to turns started since the migration.
+            stream = [it for it in stream if it.get("run_id")]
+            fallback = [m for m in fallback if m.get("run_id")]
         timeline = _timeline(stream, fallback, runs)
         for m in _with_run_status(_by_run(timeline, runs), runs):
             mp = m.get("p") or {}
@@ -752,12 +754,13 @@ class T3Source(Source):
             job.message(sid, Msg("tool_call", ip.get("input") or "", nid, tool="shell", **mk, **base))
             out = ip.get("output")
             code = tool_exit_code(ip, out)
+            status = tool_failure_status(out, ip, it)
             text = diagnostic_channels(out) or to_text(out)
             for key in ("stdout", "stderr"):
                 extra = to_text(ip.get(key))
                 if extra and extra not in text:
                     text = "\n".join(filter(None, (text, extra)))
-            if text or code or failure:
+            if text or code or status:
                 if code:
                     text = f"[exit {code}]" + (f"\n{text}" if text else "")
                 job.message(sid, Msg("tool_result", tool_status_text(text, status), f"{nid}:out",
