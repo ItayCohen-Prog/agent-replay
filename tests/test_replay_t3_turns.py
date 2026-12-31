@@ -887,3 +887,101 @@ def test_t3_stop_without_terminal_run_status_retracts_only_this_turns_progress(e
         assert all(h.prompt_seq == 2 for h in report.sessions[0].hits)
         finals = [m["final"] for m in idx.messages("t3:progress") if m["kind"] == "output"]
         assert finals == ([1, 0, 0] if event == "assistant_message" else [1, 0])
+
+
+@pytest.mark.parametrize("source", ["t3", "legacy", "cursor"])
+def test_changing_thread_defaults_cannot_relabel_an_existing_task(env, source):
+    from session_viewer.sources.cursor import CursorSource
+
+    conn, archive, tmp = env
+    path = "cursor/ide/selection.jsonl" if source == "cursor" else "t3/threads/selection.jsonl"
+
+    def metadata(model):
+        if source == "cursor":
+            return {"rec": "composer", "id": "selection", "modelConfig": {"modelName": model}}
+        return {
+            "rec": "thread",
+            "thread_id": "selection",
+            "payload": {"modelSelection": {"model": model}},
+        }
+
+    pairs = [
+        ("user", "First task"),
+        ("assistant", "Done."),
+        ("user", "Second task"),
+        ("assistant", "Working on it."),
+    ]
+    if source == "cursor":
+        rows = [
+            {
+                "rec": "bubble",
+                "type": 1 if role == "user" else 2,
+                "text": text,
+                "bubbleId": str(i),
+                "model": "A" if i == 0 else None,
+            }
+            for i, (role, text) in enumerate(pairs)
+        ]
+        rows.append(
+            {"rec": "bubble", "type": 2, "bubbleId": "t", "tool": {"name": "lint", "status": "failed"}}
+        )
+    elif source == "legacy":
+        rows = [
+            {
+                "rec": "legacy_message",
+                "role": role,
+                "text": text,
+                "message_id": str(i),
+                "sequence": i,
+                "model": "A" if i == 0 else None,
+            }
+            for i, (role, text) in enumerate(pairs)
+        ]
+        rows.append(
+            {
+                "rec": "legacy_activity",
+                "kind": "runtime.error",
+                "sequence": 4,
+                "activity_id": "e",
+                "summary": "Offline",
+            }
+        )
+    else:
+        rows = [
+            {"rec": "runs", "runs": [{"run_id": "r0", "model": "A"}, {"run_id": "r1", "model": None}]}
+        ]
+        rows.extend(
+            {
+                "rec": "item",
+                "run_id": f"r{i // 2}",
+                "type": role + "_message",
+                "ordinal": i,
+                "id": str(i),
+                "p": {"text": text},
+            }
+            for i, (role, text) in enumerate(pairs)
+        )
+        rows.append(
+            {
+                "rec": "item",
+                "run_id": "r1",
+                "type": "command_execution",
+                "id": "t",
+                "ordinal": 4,
+                "p": {"input": "pytest", "exitCode": 1, "output": "1 failed"},
+            }
+        )
+    write_jsonl(archive.path(path), [metadata("A"), *rows])
+    tasks = []
+    for change in (False, True):
+        if change:
+            write_jsonl(archive.path(path), [metadata("B")], mode="ab")
+        index_paths(conn, archive, [T3Source(), CursorSource()], [path])
+        with closing(Index.open(tmp / "index.db")) as idx:
+            (session,) = mine_index(idx).sessions
+            assert all(h.model is None and h.prompt_seq == 2 for h in session.hits)
+            assert idx.turn_model(session.session_id, 0) == "A"
+            task = extract_task(idx, session.session_id)
+            assert task.model is None and task.prompt == "Second task"
+            tasks.append(task.fingerprint())
+    assert tasks[0] == tasks[1]

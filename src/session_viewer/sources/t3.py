@@ -344,7 +344,7 @@ def _with_run_status(timeline, runs):
 class T3Source(Source):
     name = SRC
     label = "T3 Code"
-    parser_version = 25
+    parser_version = 26
     incremental = False
 
     def watch_paths(self):
@@ -678,14 +678,17 @@ class T3Source(Source):
             if s.get("child_thread_id"):
                 job.link(sid, f"t3:{s['child_thread_id']}", "delegated" if s.get("origin") == "app_owned" else "subagent")
 
-        default_model = ms.get("model")
         legacy_ids = set()
         # Messages, tool activity and plans are exported table by table; interleave them by time.
         legacy.sort(key=lambda d: (d.get("created_at") or "", d.get("sequence") or 0))
-        model = default_model
+        # The current thread selection can change long after these turns.
+        # Keep it as session metadata and use only turn-local labels below.
+        model = None
         for d in legacy:
-            if d.get("rec") == "legacy_message" and d.get("model"):
-                model = d["model"]  # the model chosen for this turn
+            if d.get("rec") == "legacy_message" and (d.get("role") == "user" or d.get("model")):
+                model = d.get("model")
+            elif d.get("kind") == "user-input.resolved":
+                model = None
             self._legacy_msg(job, sid, d, model)
             if d.get("rec") == "legacy_message":
                 legacy_ids.add(d.get("message_id"))
@@ -724,7 +727,7 @@ class T3Source(Source):
                 pending_request = True
             elif m.get("role") == "assistant" or m.get("type") == "assistant_message":
                 pending_request = False
-            model = run.get("model") or default_model
+            model = run.get("model")
             if m["rec"] == "run_status":
                 job.message(sid, Msg("event", f"Run {m['status']}", m["id"], ts=m["ts"],
                                      tool="missing_prompt" if m.get("empty") else "run_status", model=model))

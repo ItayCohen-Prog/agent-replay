@@ -293,7 +293,7 @@ def store_meta(con: sqlite3.Connection) -> dict:
 class CursorSource(Source):
     name = SRC
     label = "Cursor"
-    parser_version = 13
+    parser_version = 14
 
     def is_incremental(self, rel: str) -> bool:
         # IDE composer files are append-only logs where a bubble's latest copy wins.
@@ -863,7 +863,6 @@ class CursorSource(Source):
                 cid = d["id"]
                 sid = f"cursor-ide:{cid}"
                 mc = d.get("modelConfig") or {}
-                model = mc.get("modelName")
                 parent = f"cursor-ide:{d['parent']}" if d.get("parent") else None
                 sub = bool(parent or d.get("isSubagent"))
                 fork = f"cursor-ide:{d['forked_from']}" if d.get("forked_from") and not sub else None
@@ -887,8 +886,10 @@ class CursorSource(Source):
             bid = d.get("bubbleId") or f"o{offset}"
             ts = parse_ts(d.get("createdAt"))
             b = {**base, "ts": ts, "inherited": bool(d.get("copied_from"))}
-            if d.get("model"):
-                model = d["model"]
+            # A composer default is mutable. Only the bubbles within a
+            # turn can identify its model, including the user's selection.
+            if d.get("type") == 1 or d.get("model"):
+                model = d.get("model")
             if d.get("type") == 1:
                 text = d.get("text") or d.get("richText") or ""
                 emit_prompt(job, sid, bid, text, b, ts=ts, plain=True)
