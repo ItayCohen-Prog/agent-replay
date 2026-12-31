@@ -70,9 +70,13 @@ class FailureReport:
             hit_counts=self.hit_counts,
         )
 
-    def page(self, limit: int, offset: int = 0) -> dict:
+    def page(self, limit: int, offset: int = 0, category: Category | None = None) -> dict:
+        sessions = self.sessions
+        if category:
+            sessions = [s for s in sessions if any(h.category == category for h in s.hits)]
         items = []
-        for session in self.sessions[offset : offset + limit]:
+        for session in sessions[offset : offset + limit]:
+            hits = [h for h in session.hits if not category or h.category == category]
             items.append(
                 dict(
                     session_id=session.session_id,
@@ -80,11 +84,11 @@ class FailureReport:
                     source=session.source,
                     model=session.model,
                     project=session.project,
-                    hits=[asdict(h) for h in session.hits[:12]],
-                    hit_count=len(session.hits),
+                    hits=[asdict(h) for h in hits[:12]],
+                    hit_count=len(hits),
                 )
             )
-        return {**self.summary(), "sessions": items}
+        return {**self.summary(), "sessions": items, "matching": len(sessions)}
 
 
 def _scan(index: Index, session_id: str) -> list[FailureHit]:

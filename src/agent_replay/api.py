@@ -1,0 +1,75 @@
+"""Read-only Replay views mounted under Session Viewer's existing host checks."""
+
+from contextlib import closing
+from dataclasses import asdict
+from pathlib import Path
+
+from fastapi import APIRouter, HTTPException, Query, Response
+
+from .evals import extract_task
+from .history import history
+from .index import Index, IndexMissing
+from .mining import SignalCache, mine_index
+from .suggestions import proposals
+from .taxonomy import CATEGORY_HELP, FailureCategory
+
+
+def replay_router(db_path: Path) -> APIRouter:
+    router = APIRouter(prefix="/api/replay", tags=["Agent Replay"])
+    cache = SignalCache()
+
+    def open_index():
+        try:
+            return Index.open(db_path)
+        except IndexMissing:
+            raise HTTPException(503, "Index not built yet. Run Session Viewer first.") from None
+
+    @router.get("/report")
+    def report(
+        source: str | None = None,
+        project: str | None = None,
+        category: FailureCategory | None = None,
+        recent: int = Query(500, ge=1, le=2000),
+        limit: int = Query(20, ge=1, le=50),
+        offset: int = Query(0, ge=0),
+    ):
+        with closing(open_index()) as idx:
+            full = mine_index(idx, source=source, project=project, limit=recent, cache=cache)
+            sources = [
+                r[0]
+                for r in idx.conn.execute(
+                    "SELECT DISTINCT source FROM sessions WHERE hidden=0 AND n_messages>0 ORDER BY source"
+                )
+            ]
+        return {
+            **full.page(limit, offset, category),
+            "sources": sources,
+            "signals": [
+                {**asdict(p), "description": CATEGORY_HELP[FailureCategory(p.category)]}
+                for p in proposals(full)
+            ],
+        }
+
+    @router.get("/draft")
+    def draft(session_id: str, seq: int, response: Response):
+        response.headers["Cache-Control"] = "no-store"
+        with closing(open_index()) as idx:
+            try:
+                return extract_task(idx, session_id, seq=seq).model_dump(mode="json", exclude_none=True)
+            except KeyError:
+                raise HTTPException(404, "Session unavailable") from None
+            except ValueError:
+                raise HTTPException(422, "Select a user turn with a replayable prompt.") from None
+
+    @router.get("/runs")
+    def runs(limit: int = Query(25, ge=1, le=100)):
+        return {"runs": history(limit, index=db_path)}
+
+    @router.get("/runs/{run_id}")
+    def details(run_id: str):
+        results = history(run_id=run_id, index=db_path)
+        if not results:
+            raise HTTPException(404, "Run unavailable")
+        return results[0]
+
+    return router
