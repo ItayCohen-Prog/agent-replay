@@ -137,6 +137,14 @@ def _compare(trials):
     return counts
 
 
+def select_tasks(tasks: list[EvalTask], rule: FailureCategory | None) -> list[EvalTask]:
+    if rule:
+        tasks = [task for task in tasks if rule in task.categories]
+        if not tasks:
+            raise ValueError("no tasks tagged with that signal")
+    return tasks
+
+
 def run_suite(
     tasks: list[EvalTask],
     adapter: Adapter,
@@ -146,6 +154,7 @@ def run_suite(
     rule: FailureCategory | None = None,
     target: str = "codex",
 ) -> dict:
+    tasks = select_tasks(tasks, rule)
     if not tasks or not 1 <= repeat <= 50 or any(not t.checks for t in tasks):
         raise ValueError("supply reviewed tasks with checks and 1 to 50 trials")
     if isinstance(adapter, Imported) and (len(tasks) != 1 or repeat != 1 or rule):
@@ -156,9 +165,6 @@ def run_suite(
     trials = []
     path = TARGETS[target]
     if rule:
-        tasks = [task for task in tasks if rule in task.categories]
-        if not tasks:
-            raise ValueError("no tasks tagged with that signal")
         for task in tasks:
             existing = task.files.get(path, "")
             if RULES[rule] in existing:

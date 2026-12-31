@@ -95,3 +95,50 @@ def test_fingerprint_and_solver_see_same_workspace_order(monkeypatch):
     assert results[0]["tasks"] == results[1]["tasks"]
     assert payloads[:2] == payloads[2:]
     assert list(json.loads(payloads[1])["files"]) == ["AGENTS.md", "a", "z"]
+
+
+def test_mixed_suite_ignores_unrelated_runtime_requirements(tmp_path, monkeypatch, capsys):
+    from agent_replay.adapters import Chat
+    from agent_replay.cli import main
+    from agent_replay.evals import PythonGrader, save_task
+
+    selected = task("improve")
+    unrelated = task("untagged")
+    unrelated.categories = [Category.MISSING_PATH]
+    unrelated.checks = [PythonGrader(code="assert False")]
+    for case in [selected, unrelated]:
+        save_task(case, tmp_path / (case.id + ".json"))
+    assert (
+        run_suite([selected, unrelated], Fixture(), rule=Category.TEST_FAILURE)["comparison"]["improved"]
+        == 1
+    )
+    with pytest.raises(ValueError, match="require a sandbox"):
+        run_suite([selected, unrelated], Fixture(), rule=Category.MISSING_PATH)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    requests = []
+
+    def exchange(self, headers, body):
+        requests.append(body)
+        return json.dumps(
+            {"choices": [{"message": {"content": '{"output":"hidden answer","files":{"a":"correct"}}'}}]}
+        )
+
+    monkeypatch.setattr(Chat, "_request", exchange)
+    status = main(
+        [
+            "run",
+            str(tmp_path),
+            "--compare-rule",
+            "test_failure",
+            "--endpoint",
+            "http://localhost:1234",
+            "--model",
+            "local",
+            "--allow-send",
+            "--json",
+            "--no-save",
+        ]
+    )
+    assert status == 0 and len(requests) == 2
+    result = json.loads(capsys.readouterr().out)
+    assert list(result["tasks"]) == ["improve"] and result["engine"] is None

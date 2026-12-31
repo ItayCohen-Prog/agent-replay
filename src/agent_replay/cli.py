@@ -25,7 +25,7 @@ from .history import history, record
 from .index import Index
 from .mining import mine_index
 from .report import render_report
-from .runner import render_run, run_suite
+from .runner import render_run, run_suite, select_tasks
 from .sandbox import DEFAULT_IMAGE, ExecutionError, Sandbox
 from .suggestions import TARGETS, suggest_config
 from .taxonomy import FailureCategory as Category
@@ -79,7 +79,8 @@ def extract(args):
 
 
 def run(args):
-    tasks = load_suite(args.suite)
+    rule = Category(args.compare_rule) if args.compare_rule else None
+    tasks = select_tasks(load_suite(args.suite), rule)
     executable = args.agent or any(isinstance(c, PythonGrader) for t in tasks for c in t.checks)
     if not 1 <= args.timeout <= 600:
         raise ValueError("timeout must be between 1 and 600 seconds")
@@ -102,7 +103,7 @@ def run(args):
         adapter,
         sandbox=sandbox,
         repeat=args.repeat,
-        rule=Category(args.compare_rule) if args.compare_rule else None,
+        rule=rule,
         target=args.target,
     )
     if not args.no_save:
