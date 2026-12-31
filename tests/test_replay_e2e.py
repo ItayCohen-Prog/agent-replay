@@ -1131,3 +1131,32 @@ def test_interrupted_runs_never_promote_partial_answers_or_move_to_the_next_turn
         (hit,) = [h for h in report.sessions[0].hits if h.category == "turn_aborted"]
         assert hit.prompt_seq == 0 and hit.model == "original"
         assert extract_task(idx, sid, seq=hit.seq).prompt == "Run analysis"
+
+
+def test_cursor_sdk_expired_run_keeps_partial_text_without_completing_the_turn(env):
+    from session_viewer.sources.cursor import CursorSource
+
+    conn, archive, tmp = env
+    rel = "cursor/sdk/expired.jsonl"
+    write_jsonl(
+        archive.path(rel),
+        [
+            {"rec": "agent", "name": "expired"},
+            {
+                "rec": "run",
+                "run_id": "r",
+                "prompt": "<user_query>Explain the failure</user_query>",
+                "status": "EXPIRED",
+                "model": "original",
+            },
+            {"rec": "item", "seq": 1, "run_id": "r", "type": "text", "text": "I will inspect"},
+            {"rec": "item", "seq": 2, "run_id": "r", "type": "status", "status": "EXPIRED"},
+        ],
+    )
+    index_paths(conn, archive, [CursorSource()], [rel])
+    with closing(Index.open(tmp / "index.db")) as idx:
+        assert mine_index(idx).hit_counts == {"turn_aborted": 1, "incomplete": 1}
+        assert (
+            idx.conn.execute("SELECT text FROM messages WHERE kind='output' AND final=0").fetchone()[0]
+            == "I will inspect"
+        )

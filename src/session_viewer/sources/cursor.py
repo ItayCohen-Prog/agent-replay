@@ -292,7 +292,7 @@ def store_meta(con: sqlite3.Connection) -> dict:
 class CursorSource(Source):
     name = SRC
     label = "Cursor"
-    parser_version = 7
+    parser_version = 8
 
     def is_incremental(self, rel: str) -> bool:
         # IDE composer files are append-only logs where a bubble's latest copy wins.
@@ -933,6 +933,7 @@ class CursorSource(Source):
                 continue
             if rec == "run":
                 st["model"] = d.get("model")
+                st["stopped"] = bool(d.get("error_code") or d.get("status") in TERMINAL_RUNS and d["status"] != "FINISHED")
                 ts = parse_ts(d.get("started_at") or d.get("created_at"))
                 job.session(sid, SRC, updated_at=parse_ts(d.get("finished_at")))
                 if d.get("prompt"):
@@ -949,10 +950,12 @@ class CursorSource(Source):
             if t == "thinking":
                 job.message(sid, Msg("thinking", d.get("text") or "", nid, **mk, **b))
             elif t == "text":
-                job.message(sid, Msg("output", d.get("text") or "", nid, **mk, **b))
+                job.message(sid, Msg("output", d.get("text") or "", nid,
+                                     final=False if st.get("stopped") else None, **mk, **b))
             elif t == "status":
                 text = f"Run {(d.get('status') or 'ended').lower()}" + (f": {d['error']}" if d.get("error") else "")
-                job.message(sid, Msg("event", text, nid, **b))
+                stopped = st.get("stopped") or d.get("error")
+                job.message(sid, Msg("event", text, nid, tool="run_status" if stopped else None, model=model, **b))
             elif t == "tool":
                 self._sdk_tool(job, sid, nid, d, mk, b)
 
