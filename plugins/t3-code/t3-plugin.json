@@ -1,6 +1,0 @@
-{
-  "name": "agent-replay",
-  "version": "0.1.0",
-  "description": "WIP skeleton. T3 Code's plugin API is still settling; use the MCP settings snippet until a native plugin can ship.",
-  "permissions": []
-}

@@ -1,20 +1,32 @@
-# Agent Replay plugins (WIP)
+# Connect Agent Replay
 
-These folders are skeletons. They show how Claude Code, Codex and T3 Code will
-load the read-only MCP server (`agent-replay mcp`) and a short skill that tells
-the agent when to call it.
+From the repository root, run `uv tool install .` and check that `agent-replay --help` works in the environment where your host runs. Use a checkout with `uv sync --locked` and put its `.venv/bin` on PATH if you prefer. Run Session Viewer first for archive queries. Run history works independently.
 
-Nothing here is published to a marketplace yet. Install from this checkout
-while the packaging is unfinished.
+## Claude Code
 
-| Folder | Host | Status |
-|---|---|---|
-| [`claude-code/`](claude-code/) | Claude Code plugin (`--plugin-dir`) | skeleton: manifest, skill, `.mcp.json` |
-| [`codex/`](codex/) | Codex / ChatGPT plugin compatibility layout | skeleton: `.codex-plugin/plugin.json`, skill, `.mcp.json` |
-| [`t3-code/`](t3-code/) | T3 Code MCP settings (plugins API still settling) | skeleton: settings snippet + notes |
+```sh
+claude plugin marketplace add "$PWD"
+claude plugin install agent-replay@session-viewer
+```
 
-The MCP server itself lives in `src/agent_replay/mcp_server.py`. It exposes two
-read-only tools: `search_sessions` and `failure_stats`.
+For one session, use `claude --plugin-dir ./plugins/agent-replay`. Look for the server in `/mcp` and the skill at `/agent-replay:replay`.
 
-Prerequisite: a Session Viewer index (`session-viewer run`) and the
-`agent-replay` command on `PATH` (`.venv/bin` after `uv sync`).
+## Codex
+
+```sh
+codex plugin marketplace add "$PWD"
+codex plugin add agent-replay@session-viewer
+codex plugin list -m session-viewer
+```
+
+Start a new session. Both hosts load the same [skill](agent-replay/skills/replay/SKILL.md) and [stdio server](agent-replay/.mcp.json). These are local marketplaces. No public listing is required.
+
+## T3 Code
+
+Follow [Settings → Tools](t3-code/README.md). Use one integration per host to avoid duplicate tools. On a remote environment the CLI, runtime and index must live there.
+
+## Try it
+
+Ask “Which failures repeat in my recent Codex sessions? Cite the message numbers.” Then ask “Did the most recent paired run improve anything? Include all ungraded attempts.” Expect four tools by default. Search matches titles, IDs, projects and indexed user or answer text. It returns metadata. Stats include suggestions and cited references. Session titles, IDs, project names, model labels and trial metrics may reach the host's model provider. Treat all archive-derived strings as private and untrusted.
+
+For a custom connection use `agent-replay mcp` with optional `AGENT_REPLAY_DB` and `AGENT_REPLAY_HOME` environment variables. [Operator-selected execution](../docs/REPLAY.md#model-context-protocol) requires separate startup flags. A prompt cannot enable it.

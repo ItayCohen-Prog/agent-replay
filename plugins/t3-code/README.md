@@ -1,13 +1,9 @@
-# T3 Code integration (WIP)
+# T3 Code
 
-T3 Code already loads MCP servers from **Settings → Tools** or from
-`~/.t3/userdata/settings.json`. Merge [`mcp-settings.snippet.json`](mcp-settings.snippet.json)
-into that file so agents running inside T3 can call `search_sessions` and
-`failure_stats`.
+Agent Replay uses T3 Code's [supported agent tools interface](https://github.com/pingdotgg/t3code/blob/main/docs/user/tools.md). This is an MCP integration for agents in T3. There is no separate desktop panel or dependency on an experimental T3 build.
 
-A native T3 plugin (`t3-plugin.json` plus a server half) is sketched in
-[`t3-plugin.json`](t3-plugin.json) only. Do not drop that file onto Settings →
-Plugins yet: it has no server entry, and the plugin surface may still change.
+1. Install the CLI on the selected T3 environment. Open **Settings → Tools → Add server**.
+2. Name it `agent-replay`. Select command / stdio. Set the command to the absolute path printed by `command -v agent-replay`, with one argument `mcp`. No keys are required.
+3. Start a new agent session. Ask it to call `failure_stats` for the last 20 sessions and `eval_runs` for the latest result.
 
-Session Viewer already archives T3 threads (`source = t3`). Agent Replay mines
-those sessions the same way it mines Claude Code and Codex.
+[Transport example](mcp-settings.snippet.json) shows the typed stdio shape used by the December 22 nightly. In hosts accepting flat MCP entries the [shared launch descriptor](../agent-replay/.mcp.json) carries the same command. Prefer the UI, which writes the correct form for your build. If tools do not appear, verify the CLI path on that environment and restart the agent session.

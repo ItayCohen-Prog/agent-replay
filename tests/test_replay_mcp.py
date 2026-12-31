@@ -150,3 +150,29 @@ def test_operator_pinned_execution(tmp_path):
         ],
         execute=True,
     )
+
+
+def test_bundled_host_transports(tmp_path):
+    import shutil
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    shared = root / "plugins/agent-replay"
+    assert shutil.which("agent-replay"), "install the package and put its console scripts on PATH"
+    for host in ("claude", "codex"):
+        plugin = json.loads((shared / f".{host}-plugin/plugin.json").read_text())
+        assert plugin["name"] == "agent-replay"
+        manifest = (
+            root / (".agents/plugins" if host == "codex" else ".claude-plugin") / "marketplace.json"
+        )
+        item = json.loads(manifest.read_text())["plugins"][0]
+        source = item["source"]["path"] if host == "codex" else item["source"]
+        assert root / source == shared
+    assert (shared / "skills/replay/SKILL.md").is_file()
+    launch = json.loads((shared / ".mcp.json").read_text())["mcpServers"]["agent-replay"]
+    t3 = json.loads((root / "plugins/t3-code/mcp-settings.snippet.json").read_text())["mcpServers"][
+        "agent-replay"
+    ]
+    assert t3["enabled"] and t3["transport"]["type"] == "stdio"
+    assert launch == {k: t3["transport"][k] for k in ("command", "args")}
+    exercise_client(tmp_path, **launch)

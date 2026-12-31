@@ -1,0 +1,12 @@
+{
+  "name": "session-viewer",
+  "description": "Local tools for archived coding sessions and agent evaluations.",
+  "owner": { "name": "Itay Avraham Cohen" },
+  "plugins": [
+    {
+      "name": "agent-replay",
+      "source": "./plugins/agent-replay",
+      "description": "Inspect local agent failure signals and replay results."
+    }
+  ]
+}

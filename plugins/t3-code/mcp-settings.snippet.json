@@ -1,8 +1,13 @@
 {
   "mcpServers": {
     "agent-replay": {
-      "command": "agent-replay",
-      "args": ["mcp"]
+      "enabled": true,
+      "transport": {
+        "type": "stdio",
+        "command": "agent-replay",
+        "args": ["mcp"],
+        "env": []
+      }
     }
   }
 }
