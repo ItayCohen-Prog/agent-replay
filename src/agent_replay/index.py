@@ -79,10 +79,12 @@ class Index:
         ).fetchone()
 
     def messages(self, session_id: str):
+        """Include inbound delegations as prompts, following Indexer.message turn boundaries."""
         return self.conn.execute(
             "SELECT seq, kind, final, tool, CASE WHEN kind!='output' THEN text END AS text "
             "FROM messages WHERE session_id=? AND inherited=0 "
-            "AND kind IN ('user','tool_result','event','output') ORDER BY seq, id",
+            "AND (kind IN ('user','tool_result','event','output') "
+            "OR (kind='agent' AND direction='in')) ORDER BY seq, id",
             (session_id,),
         )
 

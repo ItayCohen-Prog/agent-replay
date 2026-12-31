@@ -359,3 +359,37 @@ def test_prompt_only_imports_are_searchable_without_inventing_unanswered_turns(e
             assert not mine_session(index, item["session_id"])
             assert extract_task(index, item["session_id"]).categories == []
     assert "No recurring failures" in cli(tmp, "suggest", "--target", "codex")
+
+
+def test_incoming_delegation_starts_a_new_turn_but_reply_does_not(env):
+    conn, archive, tmp = env
+    rel = "t3/threads/fixture-inbound.jsonl"
+    items = [
+        ("user_message", {"text": "Rename footer"}),
+        ("assistant_message", {"text": "Done"}),
+        ("user_message", {"text": "Debug billing", "createdBy": "agent", "senderThreadId": "other"}),
+        ("user_message", {"text": "Child replied", "createdBy": "agent", "delegatedCompletion": True}),
+        ("command_execution", {"input": "lint", "output": "1 failed", "exitCode": 1}),
+        ("assistant_message", {"text": "Billing broken"}),
+    ]
+    write_jsonl(
+        archive.path(rel),
+        [
+            {"rec": "thread", "thread_id": "fixture-inbound"},
+            *[
+                {"rec": "item", "id": f"item-{i}", "ordinal": i, "type": typ, "p": p}
+                for i, (typ, p) in enumerate(items)
+            ],
+        ],
+    )
+    index_paths(conn, archive, [T3Source()], [rel])
+    with closing(Index.open(tmp / "index.db")) as index:
+        report = mine_index(index)
+        assert report.by_category == {"test_failure": 1, "tool_error": 1}
+        (session,) = report.sessions
+        assert {h.prompt_seq for h in session.hits} == {2}
+        assert extract_task(index, session.session_id, seq=0).categories == []
+        for seq in (2, session.hits[0].seq, None):
+            task = extract_task(index, session.session_id, seq=seq)
+            assert task.prompt == "Debug billing"
+            assert set(task.categories) == set(report.by_category)

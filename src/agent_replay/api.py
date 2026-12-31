@@ -77,7 +77,7 @@ def replay_router(db_path: Path) -> APIRouter:
             except KeyError:
                 raise HTTPException(404, "Session unavailable") from None
             except ValueError:
-                raise HTTPException(422, "Select a user turn with a replayable prompt.") from None
+                raise HTTPException(422, "Select a turn with a replayable prompt.") from None
 
     @router.get("/runs")
     def runs(limit: int = Query(25, ge=1, le=100)):

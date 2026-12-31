@@ -118,16 +118,16 @@ def extract_task(index: Index, session_id: str, *, seq: int | None = None, **fie
     prompts = {
         m["seq"]: m["text"]
         for m in index.messages(session_id)
-        if m["kind"] == "user" and (m["text"] or "").strip()
+        if m["kind"] in ("user", "agent") and (m["text"] or "").strip()
     }
     if not prompts:
-        raise ValueError("session has no user prompt to replay")
+        raise ValueError("session has no user or delegated prompt to replay")
     hits = mine_session(index, session_id, evidence=False)
     if seq is not None:
         if seq not in prompts:
             seq = next((h.prompt_seq for h in hits if h.seq == seq), None)
         if seq not in prompts:
-            raise ValueError("select a user prompt or signal with a preceding prompt")
+            raise ValueError("select a prompt or signal with a preceding prompt")
     else:
         seq = next((h.prompt_seq for h in hits if h.prompt_seq in prompts), next(iter(prompts)))
     prompt = mask(prompts[seq])

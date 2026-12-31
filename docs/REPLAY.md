@@ -23,7 +23,7 @@ Set `PROJECT` to the exact indexed project. The CLI scans all visible sessions u
 | `user_correction` | A subsequent prompt asking to correct or retry work |
 | `api_error` | Provider errors, rate limits or error status events |
 | `turn_aborted` | Interruption, cancellation or aborted turn event |
-| `incomplete` | No final answer recorded after the last user turn |
+| `incomplete` | No final answer recorded after the last user or inbound agent turn |
 | `context_pressure` | A recorded context compaction |
 
 The rules mostly recognize English diagnostics. A failing test can be deliberate. A session can be in progress. A tool may print an error from documentation. Check the surrounding turns before acting. One message can match multiple signals. `by_category` counts affected sessions once per category and `hit_counts` counts every hit. The CLI shows the first 20 affected sessions by default, with four hits each in text or twelve in JSON. Expand a session in Replay and page through the remaining hits to create an eval from any linked turn. Evidence excerpts focus on the matched signal after masking. Use the reader for complete context.
@@ -41,7 +41,7 @@ agent-replay extract "$SESSION_ID" --seq "$PROMPT_SEQ" \
 
 For this example, prepare a check file that imports `after_discount` and asserts the cases in the [sample task](../examples/replay/tasks/discount.json). Select the commit from **before** the fix. Repeat `--file` for each required module, fixture or existing instruction file. Git blob reads do not check out a tree. Only committed regular UTF-8 files are supported. Symlinks, absolute paths, traversal and common credential filenames are rejected. File contents are copied exactly and can contain secrets. Check them yourself.
 
-Without `--seq`, extraction selects the prompt associated with the first replayable hit, falling back to the first user prompt. A user sequence selects that turn directly. A tool or event hit can also select its preceding prompt. For a correction, use its `prompt_seq` to capture the earlier request. Combine context from earlier turns manually if needed. Replay cannot recover an unrecorded worktree. The prompt comes from the index, subject to the parser's text cap and best-effort masking. CLI output files use exclusive creation and owner-only permissions. Keep downloaded tasks outside version control.
+Without `--seq`, extraction selects the prompt associated with the first replayable hit, falling back to the first prompt. A user message or inbound delegation starts a turn. Outgoing delegations and replies stay within the current turn. A prompt sequence selects that turn directly. A tool or event hit can also select its preceding prompt. For a correction, use its `prompt_seq` to capture the earlier request. Combine context from earlier turns manually if needed. Replay cannot recover an unrecorded worktree. The prompt comes from the index, subject to the parser's text cap and best-effort masking. CLI output files use exclusive creation and owner-only permissions. Keep downloaded tasks outside version control.
 
 ### Task contract
 

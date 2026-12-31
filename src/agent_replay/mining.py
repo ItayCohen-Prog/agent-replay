@@ -169,11 +169,11 @@ def _scan(index: Index, row) -> list[FailureHit]:
         kind, text, seq = row["kind"], row["text"] or "", row["seq"]
         categories = []
         lower = text.lower()
-        if kind == "user":
+        if kind in ("user", "agent"):
             # A correction is evidence about the preceding attempt.
-            if prompt is not None and any(term in lower for term in _CORRECTIONS):
+            if kind == "user" and prompt is not None and any(term in lower for term in _CORRECTIONS):
                 hits.append(FailureHit(session_id, Category.USER_CORRECTION, "", seq, kind, prompt))
-            prompt, answered = seq, False
+            prompt, prompt_kind, answered = seq, kind, False
         elif kind == "output" and row["final"]:
             answered = True
         elif kind == "event":
@@ -207,7 +207,7 @@ def _scan(index: Index, row) -> list[FailureHit]:
                 Category.INCOMPLETE,
                 "No final answer after the last prompt",
                 prompt,
-                "user",
+                prompt_kind,
                 prompt,
             )
         )
