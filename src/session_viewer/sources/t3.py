@@ -752,8 +752,12 @@ class T3Source(Source):
             job.message(sid, Msg("tool_call", ip.get("input") or "", nid, tool="shell", **mk, **base))
             out = ip.get("output")
             code = tool_exit_code(ip, out)
-            if out or code or failure:
-                text = out if isinstance(out, str) else to_text(out)
+            text = diagnostic_channels(out) or to_text(out)
+            for key in ("stdout", "stderr"):
+                extra = to_text(ip.get(key))
+                if extra and extra not in text:
+                    text = "\n".join(filter(None, (text, extra)))
+            if text or code or failure:
                 if code:
                     text = f"[exit {code}]" + (f"\n{text}" if text else "")
                 job.message(sid, Msg("tool_result", tool_status_text(text, status), f"{nid}:out",
@@ -939,7 +943,7 @@ class T3Source(Source):
                                          recipient=", ".join(item.get("receiverThreadIds") or []) or "sub-agent",
                                          **mk, **base))
                     if status:
-                        text = to_text(item.get("error") or item.get("result"))
+                        text = diagnostic_channels(item.get("result")) or to_text(item.get("error") or item.get("result"))
                         job.message(sid, Msg("tool_result", tool_status_text(text, status), f"{nid}:out",
                                              author_kind="tool", tool=tool, **base))
                     return
@@ -950,7 +954,7 @@ class T3Source(Source):
             prompt = inp.get("prompt") or ""
             job.message(sid, Msg("agent", (f"**{desc}**\n\n" if desc else "") + prompt, nid, direction="out",
                                  recipient=inp.get("subagent_type") or "sub-agent", tool=name, **mk, **base))
-            text = to_text(result.get("content") if isinstance(result, dict) else result) if result is not None else ""
+            text = diagnostic_channels(result)
             if status:
                 text = text or to_text(result)
                 job.message(sid, Msg("tool_result", tool_status_text(text, status), f"{nid}:out",
@@ -978,10 +982,7 @@ class T3Source(Source):
                 inp or p.get("detail") or d.get("summary") or "")
             job.message(sid, Msg("tool_call", text, nid, tool=name, **mk, **base))
         if status or result not in (None, ""):
-            if isinstance(result, dict) and "content" in result:
-                text = to_text(result["content"])
-            else:
-                text = to_text(result) if not isinstance(result, dict) else json_text(result)
+            text = (diagnostic_channels(result) or json_text(result)) if result is not None else ""
             job.message(sid, Msg("tool_result", tool_status_text(text, status), f"{nid}:out",
                                  author_kind="tool", tool=name, **base))
 

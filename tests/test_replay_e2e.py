@@ -1892,3 +1892,91 @@ def test_duplicate_projection_keeps_best_run_link_before_time_inference(env, lin
         assert extract_task(idx, sid, seq=2).prompt == "Fix price"
         assert extract_task(idx, sid, seq=5).prompt == "Edit README"
         assert len(list(idx.messages(sid))) == 5
+
+
+@pytest.mark.parametrize("serialized", [True, False])
+def test_separate_error_stream_keeps_main_output_and_test_failure(env, serialized):
+    from test_parsers import SID, _claude_main
+
+    from session_viewer.sources.claude import ClaudeSource
+    from session_viewer.sources.gemini import GeminiSource
+
+    conn, archive, tmp = env
+    paths = []
+
+    def write(rel, rows):
+        paths.append(rel)
+        write_jsonl(archive.path(rel), rows)
+
+    output = "checking coupon"
+    stderr = "go test ./...\n--- FAIL: TestCoupon (0.00s)\nFAIL\nexit status 1"
+
+    def result(key):
+        data = {"status": "failed", key: output, "stderr": stderr}
+        return json.dumps(data) if serialized else data
+
+    rows = _claude_main()
+    rows[2]["message"]["content"][0].update(name="Bash", input={"command": "go test ./..."})
+    rows[3]["message"]["content"][0].update(content=output, is_error=True)
+    rows[3]["toolUseResult"] = {"exitCode": 1, "stdout": output, "stderr": stderr}
+    write(f"claude-code/projects/-home-x-proj/{SID}.jsonl", rows)
+    call = {
+        "name": "run_shell_command",
+        "result": [{"functionResponse": {"response": result("output")}}],
+    }
+    write(
+        "gemini/tmp/fixture/chats/session-test-00000010.json",
+        [
+            {
+                "sessionId": "fixture",
+                "messages": [
+                    {"type": "user", "content": "Check coupons"},
+                    {"type": "gemini", "toolCalls": [call]},
+                    {"type": "gemini", "content": "Done."},
+                ],
+            }
+        ],
+    )
+    for name in ("Agent", "mcp"):
+        write(
+            f"t3/threads/{name}.jsonl",
+            [
+                {"rec": "thread", "thread_id": name},
+                {
+                    "rec": "legacy_message",
+                    "message_id": "u",
+                    "role": "user",
+                    "text": "Check coupons",
+                    "sequence": 0,
+                },
+                {
+                    "rec": "legacy_activity",
+                    "kind": "tool.completed",
+                    "activity_id": "t",
+                    "sequence": 1,
+                    "payload": {
+                        "itemType": "tool" if name == "Agent" else "mcp_tool_call",
+                        "data": {
+                            "toolName": name,
+                            "input": {"prompt": "Run tests"},
+                            "result": result("content"),
+                        },
+                    },
+                },
+                {
+                    "rec": "legacy_message",
+                    "message_id": "a",
+                    "role": "assistant",
+                    "text": "Done",
+                    "sequence": 2,
+                },
+            ],
+        )
+    index_paths(conn, archive, [ClaudeSource(), GeminiSource(), T3Source()], paths)
+    with closing(Index.open(tmp / "index.db")) as idx:
+        report = mine_index(idx)
+        assert report.hit_counts == {"tool_error": 4, "test_failure": 4}
+        for session in report.sessions:
+            assert "test_failure" in extract_task(idx, session.session_id).categories
+            for hit in session.hits:
+                assert output in hit.evidence and "TestCoupon" in hit.evidence

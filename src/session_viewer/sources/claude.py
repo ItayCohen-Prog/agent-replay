@@ -407,6 +407,10 @@ class ClaudeSource(Source):
                 # Claude's content is display data, including literal stdout from
                 # a successful read. Outcome metadata lives on the result block.
                 text = to_text(b.get("content"))
+                for channel in ("stdout", "stderr"):
+                    extra = to_text(tur.get(channel))
+                    if extra and extra not in text:
+                        text = "\n".join(filter(None, (text, extra)))
                 common = {**base, "global_key": f"claude:res:{tid}"}
                 call = agent_calls.get(tid)
                 child = None

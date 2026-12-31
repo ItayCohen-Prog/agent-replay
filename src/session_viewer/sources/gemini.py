@@ -16,7 +16,7 @@ import re
 import orjson
 
 from ..archive import MirrorRoot
-from ..model import (Msg, json_text, parse_ts, to_text,
+from ..model import (Msg, diagnostic_channels, json_text, parse_ts, to_text,
                      tool_exit_code, tool_failure_status, tool_result_envelope, tool_status_text)
 from .base import HostImport, ParseJob, Source, home
 
@@ -35,7 +35,7 @@ def _include(rel: str) -> bool:
 class GeminiSource(Source):
     name = SRC
     label = "Gemini CLI"
-    parser_version = 5
+    parser_version = 6
     incremental = False  # the CLI rewrites the whole file
 
     def mirror_roots(self) -> list[MirrorRoot]:
@@ -136,8 +136,8 @@ class GeminiSource(Source):
                 result = resp.get("output")
                 code = code or tool_exit_code(resp, result)
                 status = status or tool_failure_status(resp, result)
-                out_parts.append(to_text(result if result is not None else resp.get("error") or resp))
-        output = "\n".join(p for p in out_parts if p) or to_text(display)
+                out_parts.append(diagnostic_channels(resp) or to_text(resp))
+        output = "\n".join(p for p in out_parts if p) or diagnostic_channels(display) or to_text(display)
         tbase = {**base, "ts": parse_ts(tc.get("timestamp")) or base["ts"]}
         if output.startswith("Subagent '"):
             # Gemini CLI sub-agents (cli_help, codebase_investigator, …) run as tools.
