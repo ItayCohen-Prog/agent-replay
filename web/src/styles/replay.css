@@ -131,7 +131,6 @@
 .rp-all span,
 .rp-tags,
 .rp code,
-.rp-eyebrow,
 .rp-evidence a,
 .rp time {
   font: 400 12px/1.5 var(--mono);
@@ -166,8 +165,7 @@
   margin-bottom: 20px;
 }
 .rp-session,
-.rp-run,
-.rp-rule {
+.rp-run {
   margin: 0 0 12px;
   border: 1px solid var(--line);
   border-radius: 10px;
@@ -221,25 +219,14 @@
   margin-top: 14px;
   color: var(--fog);
 }
-.rp-rule {
-  border-color: #28443f;
-  background: #0b181b;
-  margin-bottom: 20px;
+.rp-list .rp-note {
+  margin: -8px 0 20px;
+  color: var(--fog);
 }
-.rp-rule p,
 .rp-run p {
   margin: 9px 0;
   color: var(--bone-2);
   font-size: 15px;
-}
-.rp-eyebrow {
-  color: var(--k-tool);
-  font-size: 11px;
-  letter-spacing: 1px;
-  text-transform: uppercase;
-}
-.rp-rule summary {
-  color: var(--k-tool);
 }
 .rp-run table {
   width: 100%;
@@ -342,4 +329,90 @@
 .rp-dialog .rp-primary:not(:disabled):hover {
   background: var(--bone);
   color: var(--abyss);
+}
+.rp-check {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+  cursor: pointer;
+}
+.rp-models {
+  margin: 26px 12px 0;
+  padding-top: 18px;
+  border-top: 1px solid var(--line);
+  color: var(--fog);
+  font-size: var(--fs-sm);
+}
+.rp-models h3 {
+  margin: 0 0 10px;
+  font-size: inherit;
+  font-weight: 500;
+  color: var(--bone-2);
+}
+.rp-models p {
+  margin: 8px 0;
+}
+.rp-models code {
+  display: block;
+}
+.rp-diff {
+  margin: 16px 0;
+  padding: 12px 0;
+  max-height: 420px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--abyss);
+  color: var(--fog);
+  font: 12px/1.65 var(--mono);
+  white-space: pre-wrap;
+}
+.rp-diff span {
+  display: block;
+  padding: 0 14px;
+}
+.rp-diff [data-line="-"] {
+  color: var(--k-event);
+  background: color-mix(in srgb, var(--k-event) 9%, transparent);
+}
+.rp-diff [data-line="+"] {
+  color: var(--k-tool);
+  background: color-mix(in srgb, var(--k-tool) 9%, transparent);
+}
+.rp-run dl {
+  display: grid;
+  grid-template-columns: 90px 1fr;
+  gap: 9px 18px;
+  margin: 0;
+}
+.rp-run dt {
+  color: var(--fog);
+}
+.rp-run dd {
+  margin: 0;
+  color: var(--bone-2);
+}
+.rp-run dd a {
+  color: var(--ion);
+}
+.rp-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+}
+.rp-run[data-linked] {
+  border-color: var(--ion);
+  scroll-margin-top: 20px;
+}
+.rp-cases {
+  columns: 2;
+  margin: 12px 0 16px;
+}
+.rp-cases div {
+  display: flex;
+  justify-content: space-between;
+  gap: 18px;
+  break-inside: avoid;
+  padding: 5px 0;
+  color: var(--bone-2);
 }

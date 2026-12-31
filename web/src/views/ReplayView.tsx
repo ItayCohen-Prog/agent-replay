@@ -3,6 +3,7 @@ import { get } from "../api";
 import { sourceLabel } from "../lib/format";
 import { useAsync } from "../lib/hooks";
 import { sessionHref, type Route } from "../lib/router";
+import { ReplayFixes } from "./ReplayFixes";
 import { ReplayRuns } from "./ReplayRuns";
 import "../styles/replay.css";
 
@@ -26,10 +27,15 @@ interface Signal {
   category: string;
   sessions: number;
   description: string;
-  rule: string;
+}
+interface Models {
+  mode: string;
+  selected: Array<{ family: string; model: string; reasons: string[] }>;
+  sessions_excluded: number;
 }
 interface Report {
   sources: string[];
+  models: Models;
   sessions_scanned: number;
   sessions_with_failures: number;
   signals: Signal[];
@@ -211,6 +217,7 @@ function Evidence({
 function Signals() {
   const [source, setSource] = useState("");
   const [recent, setRecent] = useState(500);
+  const [allModels, setAllModels] = useState(false);
   const [category, setCategory] = useState("");
   const [offset, setOffset] = useState(0);
   const [editing, setEditing] = useState<{ session: string; seq: number } | null>(null);
@@ -219,8 +226,8 @@ function Signals() {
     setOffset(0);
   }
   const { data, error, loading, reload } = useAsync(
-    (signal) => get<Report>("/replay/report", { source, category, recent, limit: pageSize, offset }, signal),
-    [source, category, recent, offset],
+    (signal) => get<Report>("/replay/report", { source, category, recent, all_models: allModels, limit: pageSize, offset }, signal),
+    [source, category, recent, allModels, offset],
   );
   const current = data?.signals.find((s) => s.category === category);
   return (
@@ -256,6 +263,17 @@ function Signals() {
               </option>
             ))}
           </select>
+          <label className="rp-check">
+            <input
+              type="checkbox"
+              checked={allModels}
+              onChange={(e) => {
+                setAllModels(e.target.checked);
+                filter("");
+              }}
+            />
+            All models
+          </label>
           <button onClick={reload} disabled={loading}>
             {loading ? "Scanning…" : "Refresh"}
           </button>
@@ -294,10 +312,20 @@ function Signals() {
                   </span>
                 </button>
               ))}
-              {data.signals.length > 0 && (
-                <small>
-                  Each session counts once per category. Select a category to see its proposed rule.
-                </small>
+              {data.signals.length > 0 && <small>Each session counts once per category.</small>}
+              {data.models.selected.length > 0 && (
+                <div className="rp-models">
+                  <h3>Models counted</h3>
+                  {data.models.selected.map((m) => (
+                    <p key={m.model}>
+                      <code>{m.model}</code>
+                      {m.reasons.join(", ")}
+                    </p>
+                  ))}
+                  {data.models.sessions_excluded > 0 && (
+                    <p>{data.models.sessions_excluded.toLocaleString()} sessions on other models are left out.</p>
+                  )}
+                </div>
               )}
             </aside>
             <section className="rp-list">
@@ -307,22 +335,7 @@ function Signals() {
                   {data.matching} sessions{current && " · " + data.hit_counts[category] + " hits"}
                 </span>
               </div>
-              {current && (
-                <div className="rp-rule">
-                  <div className="rp-eyebrow">Suggested rule</div>
-                  <p>{current.rule}</p>
-                  <details>
-                    <summary>How to test it</summary>
-                    <p>
-                      {current.description} Review the evidence first. Compare the rule on a reviewed task
-                      tagged with this signal.
-                    </p>
-                    <code>
-                      agent-replay run task.json --agent solver.py --compare-rule {category} --target codex
-                    </code>
-                  </details>
-                </div>
-              )}
+              {current && <p className="rp-note">{current.description}</p>}
               {data.sessions.map((s) => (
                 <Evidence
                   session={s}
@@ -362,22 +375,26 @@ function Signals() {
 }
 
 export function ReplayView({ route }: { route: Route }) {
-  const runs = route.rest[0] === "runs";
+  const tab = route.rest[0] ?? "";
+  const tabs = [
+    ["", "Signals"],
+    ["fixes", "Fixes"],
+    ["runs", "Eval runs"],
+  ];
   return (
     <div className="rp">
       <div className="rp-inner">
         <header className="rp-row">
           <h1>Agent Replay</h1>
           <nav aria-label="Agent Replay">
-            <a href="#/replay" aria-current={!runs ? "page" : undefined}>
-              Signals
-            </a>
-            <a href="#/replay/runs" aria-current={runs ? "page" : undefined}>
-              Eval runs
-            </a>
+            {tabs.map(([path, label]) => (
+              <a key={path} href={"#/replay" + (path && "/" + path)} aria-current={tab === path ? "page" : undefined}>
+                {label}
+              </a>
+            ))}
           </nav>
         </header>
-        {runs ? <ReplayRuns /> : <Signals />}
+        {tab === "runs" ? <ReplayRuns selected={route.params.get("run")} /> : tab === "fixes" ? <ReplayFixes /> : <Signals />}
       </div>
     </div>
   );

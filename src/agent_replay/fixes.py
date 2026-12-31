@@ -129,9 +129,10 @@ def render_diff(fix: Fix) -> str:
             before = path.read_text()
             after = replace_once(before, edit)
         except (OSError, ValueError):
-            before, after = edit.old + "\n", edit.new + "\n"
+            before, after = (text + "\n" if text else "" for text in (edit.old, edit.new))
+        name = str(path).lstrip("/")
         lines += unified_diff(
-            before.splitlines(True), after.splitlines(True), f"a{path}", f"b{path}", n=1
+            before.splitlines(True), after.splitlines(True), f"a/{name}", f"b/{name}", n=1
         )
     return "".join(line if line.endswith("\n") else line + "\n" for line in lines)
 

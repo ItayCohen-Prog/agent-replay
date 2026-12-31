@@ -10,11 +10,23 @@ import uvicorn
 from replay_index import FIXTURE_SESSIONS, write_index
 
 from agent_replay.adapters import Imported
-from agent_replay.evals import load_suite, load_task
-from agent_replay.history import record
+from agent_replay.evals import Submission, load_suite, load_task
+from agent_replay.fixes import Edit, Evidence, Fix
+from agent_replay.history import record, save_fixes
 from agent_replay.runner import run_suite
 from session_viewer.config import Config
 from session_viewer.server import create_app
+
+RULES = {"AGENTS.md": "- Ask before every test run.\n"}
+
+
+class FollowsRules:
+    name = "scripted agent"
+    fingerprint = "scripted"
+
+    def solve(self, prompt, files, **kwargs):
+        said = "ok" if "unless" in files["AGENTS.md"] else "May I?"
+        return Submission(output=said, input_tokens=1200, cached_tokens=900, output_tokens=34)
 
 
 @pytest.mark.skipif(not os.getenv("REPLAY_CHROMIUM"), reason="requires built web assets and Chromium")
@@ -79,6 +91,28 @@ def test_browser(tmp_path, monkeypatch):
     candidate = tmp_path / "example.json"
     candidate.write_text('{"output":"ok","latency_ms":750,"cost_usd":0.002}')
     record(run_suite(load_suite(task), Imported(candidate)))
+    rules = tmp_path / "AGENTS.md"
+    rules.write_text("- Ask before every test run.\n")
+    fix = Fix(
+        title="Run requested tests without asking",
+        cause="instruction",
+        root_cause="The rule has no exception for a run the user already asked for.",
+        expected="The agent runs the requested tests.",
+        guard="Other test runs still need a question.",
+        edits=[
+            Edit(
+                path=str(rules),
+                old="Ask before every test run.",
+                new="Ask before a test run, unless the user already asked for one.",
+            )
+        ],
+        incidents=2,
+        sessions=2,
+        evidence=[Evidence(session_id="codex:fixture-tests", seq=2)],
+    )
+    untested = fix.model_copy(update={"title": "Not replayed", "edits": [Edit(path="x.md", new="y")]})
+    save_fixes([{**f.model_dump(), "id": f.id} for f in (fix, untested)])
+    record(run_suite([load_task(task).model_copy(update={"files": RULES})], FollowsRules(), fix=fix))
     config = uvicorn.Config(create_app(cfg), log_level="error", ws="none")
     server = uvicorn.Server(config)
     with socket.socket() as listener:
