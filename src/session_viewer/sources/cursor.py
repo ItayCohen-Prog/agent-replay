@@ -293,7 +293,7 @@ def store_meta(con: sqlite3.Connection) -> dict:
 class CursorSource(Source):
     name = SRC
     label = "Cursor"
-    parser_version = 12
+    parser_version = 13
 
     def is_incremental(self, rel: str) -> bool:
         # IDE composer files are append-only logs where a bubble's latest copy wins.
@@ -967,8 +967,13 @@ class CursorSource(Source):
                 job.message(sid, Msg("output", d.get("text") or "", nid,
                                      final=False if st.get("stopped") else None, **mk, **b))
             elif t == "status":
-                text = f"Run {(d.get('status') or 'ended').lower()}" + (f": {d['error']}" if d.get("error") else "")
+                status = (d.get("status") or "ended").lower()
                 stopped = st.get("stopped") or d.get("error")
+                # FINISHED describes the lifecycle, not whether the request
+                # succeeded. Keep a failure visible even on a boundary event.
+                if stopped and status in ("finished", "ended"):
+                    status = f"error ({status})"
+                text = f"Run {status}" + (f": {d['error']}" if d.get("error") else "")
                 # When a run contains just its status, that existing event is
                 # the boundary. Avoid adding a second entry in the reader.
                 tool = "missing_prompt" if boundary else ("run_status" if stopped else None)

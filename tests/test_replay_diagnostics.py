@@ -821,3 +821,45 @@ def test_cursor_streamed_tool_updates_retain_diagnostics_from_earlier_events(env
     flags = {"is_error": True, "exitCode": 1}
     tool = _compact_bubble({"toolFormerData": {"name": "lint", **flags}})["tool"]
     assert flags.items() <= tool.items()
+
+
+@pytest.mark.parametrize("prompt", [None, "<user_query>Review the build</user_query>"])
+@pytest.mark.parametrize("code", [None, "BAD_MODEL"])
+def test_cursor_sdk_terminal_error_takes_precedence_over_finished(env, prompt, code):
+    import sqlite3
+
+    from session_viewer.sources.cursor import CursorSource
+
+    conn, archive, tmp = env
+    with closing(sqlite3.connect(":memory:")) as events:
+        events.execute("CREATE TABLE run_events(run_id,seq,created_at,payload_json)")
+        records = CursorSource._sdk_run_records(
+            events, {"run_id": "r", "status": "FINISHED", "error_code": code}, prompt
+        )
+    path = "cursor/sdk/finished.jsonl"
+    write_jsonl(
+        archive.path(path),
+        [
+            {"rec": "agent", "name": "fixture"},
+            {
+                "rec": "run",
+                "run_id": "prev",
+                "prompt": "<user_query>Previous task</user_query>",
+                "status": "FINISHED",
+            },
+            {"rec": "item", "run_id": "prev", "type": "text", "seq": 1, "text": "Done."},
+            *(json.loads(r) for r in records),
+        ],
+    )
+    index_paths(conn, archive, [CursorSource()], [path])
+    with closing(Index.open(tmp / "index.db")) as idx:
+        report = mine_index(idx)
+        assert report.hit_counts == ({"turn_aborted": 1} if code else {}) | (
+            {"incomplete": 1} if prompt else {}
+        )
+        if code:
+            (abort,) = [h for h in report.sessions[0].hits if h.category == "turn_aborted"]
+            assert code in abort.evidence and abort.prompt_seq == (2 if prompt else None)
+            if not prompt:
+                with pytest.raises(ValueError, match="recorded request"):
+                    extract_task(idx, abort.session_id)
