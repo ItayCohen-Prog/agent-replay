@@ -7,6 +7,7 @@ import { ReplayRuns } from "./ReplayRuns";
 import "../styles/replay.css";
 
 interface Hit {
+  kind: string;
   category: string;
   evidence: string;
   seq: number;
@@ -153,7 +154,7 @@ function Evidence({
   return (
     <article className="rp-session">
       <div className="rp-row">
-        <a className="rp-title" href={sessionHref(session.session_id, { seq: session.hits[0].seq })}>
+        <a className="rp-title" href={sessionHref(session.session_id, { seq: session.hits[0].seq, reveal: session.hits[0].kind })}>
           {session.title}
         </a>
         <span className="rp-tags">{sourceLabel(session.source)}</span>
@@ -161,7 +162,7 @@ function Evidence({
       {hits.map((hit) => (
         <div className="rp-evidence" key={hit.category + hit.seq}>
           <div>
-            <a href={sessionHref(session.session_id, { seq: hit.seq })}>
+            <a href={sessionHref(session.session_id, { seq: hit.seq, reveal: hit.kind })}>
               #{hit.seq} {!selected && labels[hit.category]}
             </a>
             {hit.model && <span className="rp-tags"> · {hit.model}</span>}

@@ -10,6 +10,7 @@ export function BrowseView({ route }: { route: Route }) {
   const sessionId = route.rest[0] ?? null;
   const m = route.params.get("m");
   const seq = route.params.get("seq");
+  const reveal = seq ? route.params.get("reveal") : null;
   const { status } = useStatus();
   // The index changed (polled status): re-read the open session so a transcript that is still
   // being written keeps growing in the reader. The previous details stay shown meanwhile.
@@ -25,7 +26,8 @@ export function BrowseView({ route }: { route: Route }) {
       <Tree selectedId={sessionId} detail={current} />
       {sessionId ? (
         <Reader
-          key={sessionId}
+          key={reveal ? JSON.stringify([sessionId, seq, reveal]) : sessionId}
+          reveal={reveal}
           sessionId={sessionId}
           detail={current}
           detailError={current ? undefined : detail.error}

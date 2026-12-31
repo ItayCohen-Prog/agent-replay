@@ -47,8 +47,11 @@ try {
   await button("Download task").click();
   await (await download).saveAs(process.argv[3]);
   await button("Close editor").click();
+  await page.evaluate(() => localStorage.setItem("sv.reader.kinds", JSON.stringify(["user", "output"])));
   await link("Make tests pass").click();
   await page.waitForURL(/#\/browse\/codex%3Afixture-tests\?seq=2/);
+  await page.locator(".msg-target.msg-tool_result").getByText(/test_app.py::test_health/).first().waitFor();
+  assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem("sv.reader.kinds"))), ["user", "output"]);
   await page.getByText("Make the unit tests pass.", {exact:true}).first().waitFor();
   await link("Replay").click();
   await link("Eval runs").click();

@@ -37,6 +37,7 @@ interface Props {
   detailError: Error | undefined;
   targetMessage: number | null;
   targetSeq: number | null;
+  reveal: string | null;
 }
 
 function SessionLink({ s, icon }: { s: SessionSummary; icon?: React.ReactNode }) {
@@ -49,14 +50,17 @@ function SessionLink({ s, icon }: { s: SessionSummary; icon?: React.ReactNode })
   );
 }
 
-export function Reader({ sessionId, detail, detailError, targetMessage, targetSeq }: Props) {
+export function Reader({ sessionId, detail, detailError, targetMessage, targetSeq, reveal }: Props) {
   const [kinds, setKinds] = useStored<Kind[]>("reader.kinds", DEFAULT_KINDS);
   const [inherited, setInherited] = useStored<boolean>("reader.inherited", false);
   const [thinkingOpen, setThinkingOpen] = useStored<boolean>("reader.thinkingOpen", false);
   const [overrides, setOverrides] = useState<Map<number, boolean>>(new Map());
   const [showAllChildren, setShowAllChildren] = useState(false);
 
-  const kindKey = KINDS.filter((k) => kinds.includes(k)).join(",");
+  // A direct evidence link can reveal a filtered kind for this visit only.
+  const [dismissed, setDismissed] = useState(false);
+  const temporary = !dismissed && KINDS.find((k) => k === reveal && !kinds.includes(k));
+  const kindKey = KINDS.filter((k) => kinds.includes(k) || k === temporary).join(",");
   const queryKey = `${sessionId}|${kindKey}|${inherited ? 1 : 0}`;
 
   const [total, setTotal] = useState<number | null>(null);
@@ -124,6 +128,7 @@ export function Reader({ sessionId, detail, detailError, targetMessage, targetSe
     loadingPages.current = new Set();
     fetchedPages.current = new Set();
     setOverrides(new Map());
+    setHighlight(null);
     pendingScroll.current = null;
     const key = queryKey;
     const ctl = new AbortController();
@@ -151,8 +156,11 @@ export function Reader({ sessionId, detail, detailError, targetMessage, targetSe
         } else if (targetSeq != null) {
           const r = await api.messages(sessionId, { ...params, around_seq: targetSeq, limit: PAGE }, ctl.signal);
           ingest(key, r.offset ?? 0, r.items, r.total);
-          const i = r.items.findIndex((m) => m.seq >= targetSeq);
+          const i = r.items.findIndex((m) =>
+            reveal ? m.seq === targetSeq && m.kind === reveal : m.seq >= targetSeq,
+          );
           if (i >= 0) {
+            if (reveal) setOverrides(new Map([[r.items[i].id, true]]));
             pendingScroll.current = (r.offset ?? 0) + i;
             setHighlight(r.items[i].id);
           }
@@ -289,8 +297,10 @@ export function Reader({ sessionId, detail, detailError, targetMessage, targetSe
     return m;
   }, [detail]);
 
-  const toggleKind = (k: Kind) =>
-    setKinds((prev) => (prev.includes(k) ? prev.filter((x) => x !== k) : [...prev, k]));
+  const toggleKind = (k: Kind) => {
+    if (k === temporary) setDismissed(true);
+    else setKinds((prev) => (prev.includes(k) ? prev.filter((x) => x !== k) : [...prev, k]));
+  };
 
   const s = detail?.session;
   const counts = s?.counts ?? {};
@@ -401,7 +411,7 @@ export function Reader({ sessionId, detail, detailError, targetMessage, targetSe
         <div className="reader-toolbar" role="toolbar" aria-label="Message filters">
           <div className="kind-chips">
             {KINDS.map((k) => {
-              const on = kinds.includes(k);
+              const on = kinds.includes(k) || k === temporary;
               const n = counts[k] ?? 0;
               return (
                 <button
