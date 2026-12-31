@@ -44,7 +44,7 @@ _PERMISSION = ("permission denied", "operation not permitted", "eacces", "not au
 _MISSING = ("does not exist", "no such file", "enoent", "file not found", "cannot find", "not found:")
 _TOOL_MARKERS = ("exit", "error", "traceback", "npm ", "command failed", "[fail", "[cancel")
 _TOOL = re.compile(
-    r"^\[(?:exit -?[1-9]\d*|error|failed|cancelled|canceled)\]|^(?:error:|traceback \(most recent call last\)|npm (?:ERR!|error)\b|command failed)"
+    r"^\[(?:exit -?[1-9]\d*|error|failed|cancelled|canceled)\]|^(?:error:(?!\s*\(none\))|traceback \(most recent call last\)|npm (?:ERR!|error)\b|command failed)"
     r"|\b(?:exited with (?:status|code)|exit[_ ]?code|exit status)[\"':= ]+-?[1-9]\d*\b",
     re.I | re.M,
 )

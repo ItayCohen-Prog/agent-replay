@@ -935,3 +935,52 @@ def test_native_interruptions_end_an_unphased_progress_answer_across_collectors(
                 [0, 1] if recover else [0]
             )
             assert extract_task(idx, session.session_id).prompt == request
+
+
+def test_gemini_success_text_and_file_displays_are_not_failures(env):
+    from session_viewer.sources.gemini import GeminiSource
+
+    conn, archive, tmp = env
+    rel = "gemini/tmp/fixture/chats/session-test-00000009.json"
+    source = "raise PermissionError('Permission denied')\nraise AssertionError('No such file')\n"
+    # Gemini CLI before 0.30 always printed an error line, even when a command succeeded.
+    shell = "Command: ls\nDirectory: (root)\nOutput: a.py\nError: {}\nExit Code: {}\nSignal: (none)"
+    edit = {
+        "fileName": "load.py",
+        "fileDiff": "@@ -1 +1 @@\n-" + source,
+        "originalContent": source,
+        "newContent": source,
+    }
+
+    def call(name, output, **extra):
+        response = {"functionResponse": {"response": {"output": output}}}
+        return {"name": name, "status": "success", "result": [response], **extra}
+
+    calls = [
+        call("run_shell_command", shell.format("(none)", 0)),
+        call("replace", "Successfully modified file: /p/load.py", resultDisplay=edit),
+        call("read_file", "ok", resultDisplay={"summary": "Listed 1 item", "files": ["ENOENT.md"]}),
+        call("run_shell_command", shell.format("boom", 2)),
+    ]
+    write_jsonl(
+        archive.path(rel),
+        [
+            {
+                "sessionId": "fixture",
+                "messages": [
+                    {"type": "user", "content": "Edit"},
+                    {"type": "gemini", "toolCalls": calls},
+                    {"type": "gemini", "content": "Done."},
+                ],
+            }
+        ],
+    )
+    index_paths(conn, archive, [GeminiSource()], [rel])
+    results = [
+        r[0] for r in conn.execute("SELECT text FROM messages WHERE kind='tool_result' ORDER BY seq")
+    ]
+    assert results[1:3] == ["Successfully modified file: /p/load.py", "ok"]
+    with closing(Index.open(tmp / "index.db")) as idx:
+        report = mine_index(idx)
+        assert report.hit_counts == {"tool_error": 1}
+        assert "Error: boom" in report.sessions[0].hits[0].evidence

@@ -35,7 +35,7 @@ def _include(rel: str) -> bool:
 class GeminiSource(Source):
     name = SRC
     label = "Gemini CLI"
-    parser_version = 7
+    parser_version = 8
     incremental = False  # the CLI rewrites the whole file
 
     def mirror_roots(self) -> list[MirrorRoot]:
@@ -140,7 +140,9 @@ class GeminiSource(Source):
         # The display projection can carry stderr even when the function
         # response contains stdout. Keep both without duplicating echoes.
         output = "\n".join(p for p in out_parts if p)
-        details = diagnostic_channels(display) or to_text(display)
+        # Structured displays also describe file edits and listings for the UI.
+        # Keep their diagnostic streams only, never whole files or metadata.
+        details = diagnostic_channels(display)
         if details and details not in output:
             if output and details.startswith(output + "\n"):
                 output = details
