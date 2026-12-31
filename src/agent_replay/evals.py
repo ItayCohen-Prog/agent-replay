@@ -27,7 +27,10 @@ def safe_name(path: str) -> str:
         or len(path) > 240
         or "\\" in path
         or ":" in path
-        or any(part.lower() in {"", ".", "..", ".git"} for part in path.split("/"))
+        or any(
+            part.lower() in {"", ".", "..", ".git"} or len(part.encode("utf-8")) > 255
+            for part in path.split("/")
+        )
     ):
         raise ValueError("expected a relative file path without traversal")
     return path
@@ -63,8 +66,10 @@ Check = Annotated[ContainsGrader | FileGrader | PythonGrader, Field(discriminato
 
 
 def validate_tree(files: dict[str, str]):
-    for name in files:
+    for name, content in files.items():
         safe_name(name)
+        if "\0" in content:
+            raise ValueError("workspace files must be text without NUL characters")
         if any(str(parent) in files for parent in Path(name).parents):
             raise ValueError("a file is also a parent directory")
     if len(files) > 128 or len(json.dumps(files, ensure_ascii=False).encode()) > MAX_BYTES // 2:

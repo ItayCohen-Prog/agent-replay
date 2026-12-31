@@ -80,7 +80,7 @@ Any agent can produce a candidate. Save this example as `answer.json` alongside 
 agent-replay run health.json --submission answer.json --json
 ```
 
-The file map overlays complete new or modified UTF-8 files onto the starting snapshot. Deletions, binary data and file metadata are outside this format. Imported results score one task once. Time and cost are optional caller assertions. Omit unknown values. A solver may also supply `served_model`, `input_tokens` and `output_tokens`.
+The file map overlays complete new or modified UTF-8 files onto the starting snapshot. Workspace contents must be NUL-free. Each path component is limited to 255 UTF-8 bytes. Deletions, binary data and file metadata are outside this format. Imported results score one task once. Time and cost are optional caller assertions. Omit unknown values. A solver may also supply `served_model`, `input_tokens` and `output_tokens`.
 
 ### Offline agent
 

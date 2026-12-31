@@ -70,13 +70,32 @@ def test_turn_and_fingerprint(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "name", ["a/../../b", "/home/path", "a\\b", ".git/config", "a//b", "a/./b", "a\0b"]
+    "name",
+    [
+        "a/../../b",
+        "/home/path",
+        "a\\b",
+        ".git/config",
+        "a//b",
+        "a/./b",
+        "a\0b",
+        "é" * 128,
+        "folder/" + "א" * 128,
+    ],
 )
 def test_path_validation(name):
     with pytest.raises(ValidationError):
         Submission(files={name: "x"})
     with pytest.raises(ValidationError):
         EvalTask(version=1, id="x", prompt="go", files={name: "x"})
+
+
+def test_reject_binary_content_before_execution():
+    files = {"price.py": "print(1)\0"}
+    with pytest.raises(ValidationError, match="NUL"):
+        Submission(files=files)
+    with pytest.raises(ValidationError, match="NUL"):
+        EvalTask(version=1, id="fixture", prompt="Fix", files=files)
 
 
 def test_invalid_contracts():

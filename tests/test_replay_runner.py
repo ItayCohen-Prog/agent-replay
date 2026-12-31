@@ -166,3 +166,17 @@ def test_first_failure_cannot_be_overwritten_by_later_verifier_errors():
     assert run["comparison"]["improved"] == 1
     assert run["trials"][0]["detail"] == "Failed #1 file"
     assert run["summary"]["baseline"]["success_rate"] == 0
+
+
+@pytest.mark.parametrize("files", [{"price.py": "def f(): pass\0"}, {"é" * 128: "text"}])
+def test_unmaterializable_model_files_are_graded_failures(monkeypatch, files):
+    from agent_replay.adapters import Chat
+
+    def exchange(self, headers, body):
+        answer = json.dumps({"files": files})
+        return json.dumps({"choices": [{"message": {"content": answer}}]})
+
+    monkeypatch.setattr(Chat, "_request", exchange)
+    run = run_suite([task("fixture")], Chat("http://localhost:1234", "fixture", 5))
+    assert run["summary"]["baseline"]["fail"] == 1
+    assert run["summary"]["baseline"]["success_rate"] == 0
