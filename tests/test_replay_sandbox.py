@@ -109,3 +109,33 @@ def test_grader_resolves_candidate_modules(files, check, expected):
 
     runtime = Sandbox(os.environ["REPLAY_TEST_ENGINE"])
     assert json.loads(runtime.run(role="check", files=files, code=check, output="")) == expected
+
+
+def test_grader_protocol_is_separate_from_native_and_subprocess_output():
+    from agent_replay.evals import EvalTask, PythonGrader, Submission
+    from agent_replay.runner import run_suite
+
+    check = PythonGrader(
+        code="""
+import os, subprocess, sys
+os.write(1,b'diagnostic')
+assert subprocess.run([sys.executable,'cli.py']).returncode == 0
+"""
+    )
+    task = EvalTask(version=1, id="fixture-cli", prompt="Write the CLI", checks=[check])
+
+    class Commands:
+        name = fingerprint = "fixture"
+        statuses = iter([0, 1])
+
+        def solve(self, prompt, files):
+            return Submission(
+                files={
+                    "cli.py": f"print('sample private output')\nraise SystemExit({next(self.statuses)})"
+                }
+            )
+
+    run = run_suite([task], Commands(), repeat=2, sandbox=Sandbox(os.environ["REPLAY_TEST_ENGINE"]))
+    assert [t["status"] for t in run["trials"]] == ["pass", "fail"]
+    assert run["summary"]["baseline"]["success_rate"] == 0.5
+    assert "private output" not in str(run)

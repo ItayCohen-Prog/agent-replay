@@ -1,6 +1,5 @@
 """Standalone program passed to python -I inside one disposable container."""
 
-import contextlib
 import json
 import os
 import sys
@@ -72,7 +71,10 @@ def main():
         if not prepare_imports(request["files"], workspace):
             print(json.dumps("import_conflict"))
             return
-        with contextlib.redirect_stdout(sys.stderr):
+        # Reserve a non-inheritable copy of the protocol pipe. Redirect fd 1
+        # itself so native writes and child processes also use the bounded log.
+        with os.fdopen(os.dup(1), "w", encoding="utf-8") as protocol:
+            os.dup2(2, 1)
             try:
                 exec(
                     check,
@@ -84,7 +86,7 @@ def main():
                 result = "fail"
             else:
                 result = "pass"
-        print(json.dumps(result))
+            print(json.dumps(result), file=protocol)
 
 
 if __name__ == "__main__":
