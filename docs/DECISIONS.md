@@ -1,0 +1,89 @@
+# Agent Replay design decisions
+
+## Build on the archive
+
+[Cursor's scaffold](https://github.com/ItayCohen-Prog/session-viewer/tree/cursor/agent-replay-scaffold-1c33)
+already understands Session Viewer's normalized message kinds, inherited history
+and hidden mirrors. We fast-forwarded to that scaffold. A second
+ingestion pipeline would have to keep up with every upstream parser. Use the
+query-only SQLite reader, never touch collector state, and keep replay results
+separate. Full-text search inherits the existing FTS exclusions. Treat excerpts,
+titles and project names as private even after best-effort masking. Never enable
+a provider based on Session Viewer's label settings.
+
+## Count observations and evaluate outcomes separately
+
+[MAST](https://arxiv.org/abs/2503.13657) used human annotation to classify
+multi-agent failures. We cannot infer intent or root cause from a shell exit
+status. Retain nine observable signal IDs, evidence and sequence numbers. Rank
+categories by distinct affected sessions to prevent retry loops dominating the
+report, and show raw hits separately. Compaction, an unfinished turn and a
+failing test that later passed can all be benign. A user can inspect the turn in
+the reader before promoting it. Evaluate the rules on labelled synthetic
+positives and confounders. These checks say nothing about population precision.
+
+## Curate the contract
+
+[SWE-bench](https://arxiv.org/abs/2310.06770) pairs a problem with a concrete
+codebase and executable checks. [OpenAI's later audit](https://openai.com/index/why-we-no-longer-evaluate-swe-bench-verified/)
+found both contamination and tests that reject valid solutions, even in a
+reviewed benchmark. A transcript rarely records the exact starting tree. The
+scaffold's final-answer substring grader could reward a confidently wrong
+answer. Extract the prompt at the selected turn, require an explicit outcome
+before execution, and keep expected answers and tests out of the solver input.
+Use a versioned, self-contained UTF-8 file snapshot with optional Git provenance.
+Explicitly selected committed blobs avoid shipping the user's dirty checkout,
+credentials or unrelated files. Review the prompt, starting state and oracle.
+Use a failing control and a known-good solution. Prefer behavioral tests where
+several implementations would be valid. Reserve literal checks for literal
+requirements. Model judges can handle subjective goals but add calibration,
+privacy and reproducibility costs. Leave subjective drafts for human review.
+
+## Run small, isolated trials
+
+[Harbor](https://docs.harborframework.com/tasks/verifier) supports separate
+verifier environments. [Inspect](https://inspect.aisi.org.uk/sandboxing.html)
+distinguishes sandboxed work from provider calls and warns about shared kernels.
+Use fresh OCI containers with no host mounts for local agents and executable
+checks. Only bounded text crosses the boundary. Keep the image under operator
+control, resolve it locally, disable [networking](https://docs.docker.com/engine/network/drivers/none/),
+limit [resources](https://docs.docker.com/engine/containers/resource_constraints/)
+and drop capabilities ([Podman run](https://docs.podman.io/en/stable/markdown/podman-run.1.html)).
+Do not silently fall back to host execution. Bubblewrap needs a carefully built
+[filesystem and security policy](https://github.com/containers/bubblewrap/blob/main/README.md)
+and depends on host tools. A Git worktree alone shares host permissions.
+For adversarial workloads use a disposable VM. These lightweight tasks target
+reviewed regressions, not malicious benchmark submissions.
+
+A single adapter contract lets an offline program, imported agent result or
+explicit [chat completions endpoint](https://developers.openai.com/api/reference/cli/resources/chat/subresources/completions/methods/create)
+solve the same task. This avoids mounting live Claude, Codex or Gemini profiles
+inside a sandbox. Imported results have no measured inference time. A remote
+request is opt-in, outside the container, and receives the reviewed problem and
+files. No arbitrary archived commands, environment variables or grader text are
+forwarded. No guessed price list. Record actual usage when supplied and keep
+missing cost distinct from zero.
+
+## Measure instruction changes
+
+[An efficiency study](https://arxiv.org/abs/2601.20404) reports lower median
+runtime with AGENTS.md. [A broader evaluation](https://arxiv.org/abs/2602.11988)
+reports increased cost and often worse success. Both effects are plausible.
+Propose small, evidence-linked rules for review. Never edit the user's config.
+Compare the same task and solver with and without the proposed rule, repeating
+trials and recording regressions, errors and costs. As in [Anthropic's guidance](https://www.anthropic.com/research/demystifying-evals-for-ai-agents),
+keep trial outcomes separate from harness failures. A small local comparison
+is descriptive. Validate on held-out tasks before adopting a rule.
+
+## One protocol, host-specific packaging
+
+Use the [Python SDK](https://py.sdk.modelcontextprotocol.io/) for stdio and schema
+validation. [MCP's trust model](https://modelcontextprotocol.io/specification/2026-07-28)
+requires control over data access and execution. Default to bounded archive
+queries and run inspection. Allow execution only with a local operator-selected
+suite and solver. Keep HTTP read-only. Package [Claude Code](https://code.claude.com/docs/en/plugins/install)
+and [Codex](https://developers.openai.com/plugins/build/plugins) marketplaces.
+[T3 Code supports agent tools over MCP](https://github.com/pingdotgg/t3code/blob/main/docs/user/tools.md).
+The [native plugin proposal](https://github.com/pingdotgg/t3code/discussions/31472)
+is a separate build. Ship the supported stdio integration, with the transport
+shape checked against the installed T3 build, instead of a non-loadable manifest.
