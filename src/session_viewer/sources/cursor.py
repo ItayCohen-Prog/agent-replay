@@ -293,7 +293,7 @@ def store_meta(con: sqlite3.Connection) -> dict:
 class CursorSource(Source):
     name = SRC
     label = "Cursor"
-    parser_version = 9
+    parser_version = 10
 
     def is_incremental(self, rel: str) -> bool:
         # IDE composer files are append-only logs where a bubble's latest copy wins.
@@ -907,7 +907,9 @@ class CursorSource(Source):
                 elif tf.get("result") is not None or failed:
                     job.message(sid, Msg("tool_result", text, f"{bid}:out", author_kind="tool", tool=name, **b))
             if (d.get("text") or "").strip():
-                job.message(sid, Msg("output", d["text"], bid, **mk, **b))
+                # A bubble may also own the call ID. Give the answer a
+                # distinct stable identity so indexing cannot deduplicate it.
+                job.message(sid, Msg("output", d["text"], f"{bid}:text" if tf else bid, **mk, **b))
 
     # -- SDK ------------------------------------------------------------------------------
     def _parse_sdk(self, job: ParseJob) -> None:

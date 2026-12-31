@@ -293,3 +293,35 @@ def test_completed_t3_delegations_still_respect_the_child_exit(env, serialized):
         assert [
             r[0] for r in idx.conn.execute("SELECT link_session FROM messages WHERE direction='reply'")
         ] == ["t3:c1"]
+
+
+@pytest.mark.parametrize("tool", ["Read", "Task"])
+@pytest.mark.parametrize("status", ["completed", "failed"])
+def test_cursor_answer_in_same_bubble_as_tool_has_a_separate_identity(env, tool, status):
+    from session_viewer.sources.cursor import CursorSource, _compact_bubble
+
+    conn, archive, tmp = env
+    rel = "cursor/ide/combined.jsonl"
+    write_jsonl(
+        archive.path(rel),
+        [
+            {"rec": "composer", "id": "combined"},
+            _compact_bubble({"type": 1, "bubbleId": "u", "text": "Inspect the file"}),
+            _compact_bubble(
+                {
+                    "type": 2,
+                    "bubbleId": "b",
+                    "thinking": {"text": "Checking"},
+                    "text": "Done!",
+                    "toolFormerData": {"name": tool, "status": status, "result": "diagnostic"},
+                }
+            ),
+        ],
+    )
+    for _ in range(2):
+        index_paths(conn, archive, [CursorSource()], [rel])
+    with closing(Index.open(tmp / "index.db")) as idx:
+        rows = idx.conn.execute("SELECT uid,kind,text,final FROM messages ORDER BY seq").fetchall()
+        assert len({r["uid"] for r in rows}) == len(rows) == 5
+        assert tuple(rows[-1])[1:] == ("output", "Done!", 1)
+        assert mine_index(idx).hit_counts == ({"tool_error": 1} if status == "failed" else {})
