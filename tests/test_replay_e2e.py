@@ -534,3 +534,51 @@ def test_error_flags_survive_parsers_even_with_empty_output(env):
             (hit,) = session.hits
             assert hit.evidence.startswith("[error]") and hit.prompt_seq == 0
             assert extract_task(idx, session.session_id, seq=hit.seq).prompt == "Check fixture-bad"
+
+
+def test_cursor_error_markers_preserve_nonempty_result_diagnostics(env):
+    from session_viewer.sources.cursor import CursorSource
+
+    conn, archive, tmp = env
+    path = "cursor/sdk/fixture-diagnostics.jsonl"
+    payloads = [
+        {"content": [{"type": "text", "text": "Permission denied"}]},
+        "1 failed",
+        {"stderr": "No such file"},
+    ]
+    write_jsonl(
+        archive.path(path),
+        [
+            {"rec": "agent", "name": "fixture"},
+            {"rec": "run", "run_id": "r", "prompt": "<user_query>Test import</user_query>"},
+            *[
+                {
+                    "rec": "item",
+                    "run_id": "r",
+                    "seq": i,
+                    "type": "tool",
+                    "name": "lint",
+                    "result": {"status": "failed", "value": payload},
+                }
+                for i, payload in enumerate(payloads)
+            ],
+            {"rec": "item", "run_id": "r", "seq": 3, "type": "text", "text": "Done."},
+        ],
+    )
+    index_paths(conn, archive, [CursorSource()], [path])
+    with closing(Index.open(tmp / "index.db")) as idx:
+        report = mine_index(idx)
+        assert report.hit_counts == {
+            "tool_error": 3,
+            "permission_denied": 1,
+            "test_failure": 1,
+            "missing_path": 1,
+        }
+        logs = [
+            row["text"]
+            for row in idx.messages("cursor-sdk:fixture-diagnostics")
+            if row["kind"] == "tool_result"
+        ]
+        assert len(logs) == 3
+        for raw, diagnostic in zip(logs, ("Permission denied", "1 failed", "No such file"), strict=True):
+            assert raw.startswith("[failed]") and diagnostic in raw

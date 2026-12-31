@@ -1250,7 +1250,7 @@ def _result_text(res) -> str:
                     extra = val.get("stderr")
                     text = val[k] + (f"\n[stderr]\n{extra}" if isinstance(extra, str) and extra.strip() else "")
                     return "\n".join(part for part in (marker, text) if part)
-        return marker or json_text(val)
+        return "\n".join(part for part in (marker, json_text(val)) if part)
     return json_text(res)
 
 
