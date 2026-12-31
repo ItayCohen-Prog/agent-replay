@@ -179,3 +179,17 @@ def test_import_collision_is_attributed_to_original_or_submitted_tree():
     task.files["sys.py"] = ""
     broken = run_suite([task], Conflicts(), sandbox=sandbox)
     assert broken["summary"]["baseline"]["error"] == 1
+
+
+def test_nested_module_and_package_collision_cannot_shadow_the_graded_function():
+    import json
+
+    sandbox = Sandbox(os.environ["REPLAY_TEST_ENGINE"])
+    start = {"shop/__init__.py": "", "shop/price.py": "def f(): return -1"}
+    combined = {**start, "shop/price/__init__.py": "def f(): return 2"}
+    check = "from shop.price import f\nassert f()==2"
+    for files, expected in [(start, "candidate_conflict"), (combined, "import_conflict")]:
+        status = sandbox.run(
+            role="check", files=combined, starting_paths=sorted(files), code=check, output=""
+        )
+        assert json.loads(status) == expected

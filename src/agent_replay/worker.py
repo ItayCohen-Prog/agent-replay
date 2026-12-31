@@ -28,19 +28,20 @@ def candidate_failure(error, workspace):
 def import_names(files):
     """Identify the modules or reject ambiguous imports without changing the runtime."""
     names = set()
-    for name in files:
+    paths = set(files)
+    for name in paths:
         path = Path(name)
         if path.suffix != ".py":
             continue
         root = path.parts[0] if len(path.parts) > 1 else path.stem
         if root in sys.builtin_module_names or root == "__main__" or FrozenImporter.find_spec(root):
             return None
-        if len(path.parts) > 1 and f"{root}/__init__.py" not in files:
+        if len(path.parts) > 1 and f"{root}/__init__.py" not in paths:
             # A regular package wins over namespace portions even when its
             # directory comes later on sys.path. Probe without importing it.
             if root in sys.modules or PathFinder.find_spec(root) is not None:
                 return None
-        if len(path.parts) > 1 and f"{root}.py" in files:
+        if any(f"{parent}.py" in paths for parent in path.parents if parent != Path(".")):
             return None  # A module and package cannot both represent the same name.
         names.add(root)
     return names
