@@ -117,7 +117,7 @@ Choose `codex` for `AGENTS.md`, `claude` for `CLAUDE.md` or `cursor` for `.curso
 
 Trial order alternates. Each matched pair is improved, regressed, unchanged or ungraded. The example solver ignores instruction files, so it should pass both arms. A real adapter must read the target file for the comparison to mean anything. Try held-out tasks and inspect cost and latency before adopting an edit.
 
-Success is passes divided by graded trials. Timeouts and harness errors are reported separately. With no graded trials success is unknown. Median latency covers completed solver calls, including sandbox startup for scripts. Per-trial elapsed time includes grading. Cost totals count known amounts only. CLI exit codes are 0 for all passing (proposed arm for comparisons), 1 for a failed check or invalid command input and 2 for runtime errors or timeouts. Argument parsing also uses 2 for usage errors.
+Success is passes divided by graded trials. Malformed solver output and invalid candidate trees count as failed attempts. Completed chat responses retain provider-reported model and token counts even on these failures. Timeouts and harness errors are reported separately. With no graded trials success is unknown. Median latency covers completed solver calls, including sandbox startup for scripts. Per-trial elapsed time includes grading. Cost totals count known amounts only. CLI exit codes are 0 for all passing (proposed arm for comparisons), 1 for a failed check or invalid command input and 2 for runtime errors or timeouts. Argument parsing also uses 2 for usage errors.
 
 ## Isolation and private data
 

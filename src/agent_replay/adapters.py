@@ -16,6 +16,10 @@ from .evals import MAX_BYTES, Submission, read_bytes
 from .sandbox import ExecutionError, Sandbox
 
 
+class InvalidAnswer(Submission):
+    """A completed call with billing metadata but no usable candidate."""
+
+
 class Adapter(Protocol):
     name: str
     fingerprint: str
@@ -39,7 +43,10 @@ class Script:
 
     def solve(self, prompt, files):
         data = self.sandbox.run(role="solver", code=self.code, prompt=prompt, files=files)
-        return _parse(data)
+        try:
+            return _parse(data)
+        except ExecutionError:
+            return InvalidAnswer()
 
 
 class Imported:
@@ -122,7 +129,9 @@ class Chat:
                     if len(raw) > MAX_BYTES:
                         raise ExecutionError("provider response exceeded 2 MiB")
             result = json.loads(raw)
-            payload = json.loads(result["choices"][0]["message"]["content"])
+            message = result["choices"][0]["message"]
+            if not isinstance(message, dict):
+                raise TypeError
             # Model-generated cost and time fields are untrusted. Only use provider counters.
             cost = None
             usage = result.get("usage") or {}
@@ -134,9 +143,7 @@ class Chat:
                 cost = (
                     usage["prompt_tokens"] * self.rates[0] + usage["completion_tokens"] * self.rates[1]
                 ) / 1_000_000
-            return Submission(
-                output=payload.get("output", ""),
-                files=payload.get("files", {}),
+            metrics = InvalidAnswer(
                 cost_usd=cost,
                 served_model=result.get("model"),
                 input_tokens=usage["prompt_tokens"] if counters else None,
@@ -154,5 +161,18 @@ class Chat:
             AttributeError,
             KeyError,
             OverflowError,
+            RecursionError,
         ):
             raise ExecutionError("invalid provider response or connection error") from None
+
+        try:
+            payload = json.loads(message.get("content"))
+            if not isinstance(payload, dict) or not ("output" in payload or "files" in payload):
+                raise ValueError
+            return Submission(
+                output=payload.get("output", ""),
+                files=payload.get("files", {}),
+                **metrics.model_dump(exclude={"files", "output"}),
+            )
+        except (ValueError, TypeError, RecursionError):
+            return metrics

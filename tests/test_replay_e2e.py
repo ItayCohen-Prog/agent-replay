@@ -144,6 +144,12 @@ def test_chat_http_contract_and_provider_error(tmp_path, monkeypatch):
             if len(received) == 2:
                 self.send_error(429, "never persist this string")
                 return
+            content = {
+                1: json.dumps({"output": "sample answer", "cost_usd": 999}),
+                3: json.dumps({"files": {"../forbidden": "never persist"}}),
+                4: "malformed JSON never persist",
+                5: json.dumps({"files": {"a/nested": "never persist"}}),
+            }[len(received)]
             self.send_response(200)
             self.end_headers()
             self.wfile.write(
@@ -151,13 +157,7 @@ def test_chat_http_contract_and_provider_error(tmp_path, monkeypatch):
                     {
                         "model": "fixture-served-snapshot",
                         "usage": {"prompt_tokens": 12, "completion_tokens": 4},
-                        "choices": [
-                            {
-                                "message": {
-                                    "content": json.dumps({"output": "sample answer", "cost_usd": 999})
-                                }
-                            }
-                        ],
+                        "choices": [{"message": {"content": content}}],
                     }
                 ).encode()
             )
@@ -193,7 +193,7 @@ def test_chat_http_contract_and_provider_error(tmp_path, monkeypatch):
                     "1",
                     "2",
                     "--repeat",
-                    "2",
+                    "5",
                     "--json",
                     status=2,
                 )
@@ -201,7 +201,7 @@ def test_chat_http_contract_and_provider_error(tmp_path, monkeypatch):
         finally:
             http.shutdown()
             thread.join()
-    assert len(received) == 2
+    assert len(received) == 5
     payload, key = received[0]
     assert key == "Bearer fixture-key"
     assert json.loads(payload["messages"][1]["content"]) == {
@@ -213,7 +213,14 @@ def test_chat_http_contract_and_provider_error(tmp_path, monkeypatch):
     assert run["trials"][0]["served_model"] == "fixture-served-snapshot"
     assert run["trials"][0]["cost_usd"] == 0.00002
     assert run["trials"][1]["detail"] == "provider returned HTTP 429"
-    assert run["summary"]["baseline"]["cost_samples"] == 1
+    summary = run["summary"]["baseline"]
+    assert summary["cost_samples"] == summary["latency_samples"] == summary["graded"] == 4
+    assert summary["success_rate"] == 0.25 and summary["known_cost_usd"] == 0.00008
+    assert summary["error"] == 1
+    for trial in run["trials"][2:]:
+        assert trial["status"] == "fail" and trial["input_tokens"] == 12 and trial["output_tokens"] == 4
+        assert trial["served_model"] == "fixture-served-snapshot" and trial["latency_ms"] is not None
+    assert json.loads(cli(tmp_path, "runs", run["id"], "--json")) == [run]
     assert "fixture-key" not in str(run) and "never persist" not in str(run)
 
 

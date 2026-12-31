@@ -9,7 +9,7 @@ import uuid
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 
-from .adapters import Adapter, Imported
+from .adapters import Adapter, Imported, InvalidAnswer
 from .evals import ContainsGrader, EvalTask, FileGrader, PythonGrader, Submission, validate_tree
 from .index import excerpt
 from .sandbox import ExecutionError, Sandbox
@@ -37,7 +37,14 @@ def _grade(
     task: EvalTask, submission: Submission, start: dict[str, str], sandbox: Sandbox | None, trial: Trial
 ):
     workspace = start | submission.files
-    validate_tree(workspace)
+    try:
+        validate_tree(workspace)
+    except ValueError:
+        trial.status, trial.detail = (
+            "fail",
+            "Candidate conflicts with starting workspace or exceeds limits",
+        )
+        return
     failed = []
     for i, check in enumerate(task.checks, 1):
         if isinstance(check, ContainsGrader):
@@ -76,7 +83,10 @@ def _trial(task, attempt, variant, files, adapter, sandbox) -> Trial:
         trial.served_model = excerpt(answer.served_model) or None
         trial.input_tokens = answer.input_tokens
         trial.output_tokens = answer.output_tokens
-        _grade(task, answer, files, sandbox, trial)
+        if isinstance(answer, InvalidAnswer):
+            trial.status, trial.detail = "fail", "Invalid candidate JSON or workspace"
+        else:
+            _grade(task, answer, files, sandbox, trial)
     except TimeoutError as e:
         trial.status = "timeout"
         trial.detail = str(e)
