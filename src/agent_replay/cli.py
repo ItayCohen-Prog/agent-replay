@@ -87,7 +87,7 @@ def cmd_extract(args) -> int:
         save_task(task, Path(args.output))
         print(args.output)
     else:
-        print(json.dumps(task.to_dict(), indent=2))
+        print(json.dumps(task.model_dump(mode="json"), indent=2))
     return 0
 
 

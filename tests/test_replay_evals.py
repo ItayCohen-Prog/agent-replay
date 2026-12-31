@@ -1,64 +1,122 @@
-from pathlib import Path
+import subprocess
 
 import pytest
+from pydantic import ValidationError
 from replay_index import FIXTURE_SESSIONS, write_index
 
-from agent_replay.evals import ContainsGrader, EvalTask, extract_task, load_task, save_task
+from agent_replay.evals import (
+    ContainsGrader,
+    EvalTask,
+    Submission,
+    extract_task,
+    load_task,
+    load_suite,
+    save_task,
+    snapshot,
+)
 from agent_replay.index import Index
-from agent_replay.runner import ClaudeCodeAdapter, CodexAdapter, GeminiCliAdapter, get_adapter
 
 
-def test_extract_task_uses_first_user_prompt(tmp_path):
-    db = write_index(tmp_path / "index.db", FIXTURE_SESSIONS)
-    idx = Index.open(db)
+def test_extract_selects_prompt_without_copying_answer(tmp_path):
+    idx = Index.open(write_index(tmp_path / "index.db", FIXTURE_SESSIONS))
     task = extract_task(idx, "claude:fixture-ok")
-    assert task.source_session_id == "claude:fixture-ok"
     assert task.prompt == "Add a /health endpoint that returns ok."
     assert task.harness == "Claude Code CLI"
-    assert task.grader.kind == "contains"
-    assert "Added GET /health." in task.grader.needles
+    assert task.source_session_id == "claude:fixture-ok"
     assert task.id.startswith("eval-")
-
-
-def test_extract_task_rejects_unknown_session(tmp_path):
-    db = write_index(tmp_path / "index.db", FIXTURE_SESSIONS)
-    idx = Index.open(db)
-    with pytest.raises(KeyError):
-        extract_task(idx, "claude:does-not-exist")
-
-
-def test_task_roundtrip(tmp_path):
-    db = write_index(tmp_path / "index.db", FIXTURE_SESSIONS)
-    task = extract_task(Index.open(db), "claude:fixture-ok")
-    path = tmp_path / "task.json"
+    assert not task.checks and "Added GET" not in task.model_dump_json()
+    path = tmp_path / "draft.json"
     save_task(task, path)
-    loaded = load_task(path)
-    assert loaded == task
+    assert path.stat().st_mode & 0o077 == 0
+    with pytest.raises(FileExistsError):
+        save_task(task, path)
+    with pytest.raises(ValueError, match="draft"):
+        load_suite(path)
+    assert load_task(path) == task
+    for sid in ("claude:missing", "claude:fixture-hidden"):
+        with pytest.raises(KeyError):
+            extract_task(idx, sid)
 
 
-def test_contains_grader_pass_and_fail():
-    task = EvalTask(
-        id="eval-x",
-        source_session_id="s",
-        prompt="p",
-        grader=ContainsGrader(needles=["hello", "world"]),
+def test_turn_and_fingerprint(tmp_path):
+    idx = Index.open(
+        write_index(
+            tmp_path / "index.db",
+            [
+                {
+                    "id": "fixture",
+                    "source": "codex",
+                    "messages": [
+                        ("user", "hello"),
+                        ("user", "Fix token=hiddenValue"),
+                        ("tool_result", "1 failed"),
+                    ],
+                }
+            ],
+        )
     )
-    ok = task.grade("Hello there, world.")
-    assert ok.passed is True
-    bad = task.grade("hello only")
-    assert bad.passed is False
-    assert "world" in bad.detail
+    task = extract_task(idx, "fixture", seq=2, checks=[ContainsGrader(needles=["done"])])
+    assert task.prompt_seq == 1 and "hiddenValue" not in task.prompt
+    assert task.categories == ["incomplete", "test_failure"]
+    assert extract_task(idx, "fixture").id == task.id
+    assert task.fingerprint() != extract_task(idx, "fixture", seq=1).fingerprint()
+    with pytest.raises(ValueError):
+        extract_task(idx, "fixture", seq=100)
+    save_task(task, tmp_path / "task.json")
+    assert load_suite(tmp_path) == [task]
+    save_task(task, tmp_path / "duplicate.json")
+    with pytest.raises(ValueError, match="duplicate"):
+        load_suite(tmp_path)
 
 
-def test_stub_adapters_are_registered_and_refuse_to_run():
-    for name, cls in (
-        ("claude-code", ClaudeCodeAdapter),
-        ("codex", CodexAdapter),
-        ("gemini-cli", GeminiCliAdapter),
+@pytest.mark.parametrize(
+    "name", ["a/../../b", "/home/path", "a\\b", ".git/config", "a//b", "a/./b", "a\0b"]
+)
+def test_path_validation(name):
+    with pytest.raises(ValidationError):
+        Submission(files={name: "x"})
+    with pytest.raises(ValidationError):
+        EvalTask(version=1, id="x", prompt="go", files={name: "x"})
+
+
+def test_invalid_contracts():
+    for raw in (
+        {"version": 2},
+        {"command": "anything"},
+        {"prompt": " "},
+        {"checks": [{"kind": "contains", "needles": []}]},
+        {"files": {"a": "", "a/b": ""}},
     ):
-        adapter = get_adapter(name)
-        assert isinstance(adapter, cls)
-        assert adapter.available() is False
-        task = EvalTask(id="eval-x", source_session_id="s", prompt="do the thing")
-        with pytest.raises(NotImplementedError, match="not implemented"):
-            adapter.run(task, workdir=Path("/tmp"))
+        with pytest.raises(ValidationError):
+            EvalTask.model_validate({"version": 1, "id": "x", "prompt": "go", **raw})
+    with pytest.raises(ValidationError):
+        Submission(cost_usd=float("nan"))
+
+
+def test_snapshot_uses_committed_blobs_only(tmp_path):
+    def git(*args):
+        subprocess.run(["git", "-C", str(tmp_path), *args], check=True)
+
+    git("init", "-q")
+    (tmp_path / "module.py").write_text("original")
+    (tmp_path / "other.py").write_text("unrelated")
+    (tmp_path / "link").symlink_to("module.py")
+    git("add", "module.py", "other.py", "link")
+    git(
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=noreply@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-qm",
+        "synthetic",
+    )
+    (tmp_path / "module.py").write_text("dirty")
+    data = snapshot(tmp_path, "HEAD", ["module.py"])
+    assert data["files"] == {"module.py": "original"}
+    assert len(data["commit"]) in {40, 64}
+    for name in ("link", ".env.local", "*.py", "../path", "missing"):
+        with pytest.raises(ValueError):
+            snapshot(tmp_path, "HEAD", [name])

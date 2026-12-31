@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
-from .evals import EvalTask, GradeResult
+from .evals import EvalTask
 
 
 @dataclass
@@ -19,7 +19,7 @@ class RunResult:
     adapter: str
     output: str
     transcript_path: Path | None = None
-    grade: GradeResult | None = None
+    grade: bool | None = None
     error: str | None = None
 
 
