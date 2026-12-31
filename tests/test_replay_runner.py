@@ -73,3 +73,25 @@ def test_suggestions_preview_only(tmp_path: Path):
     assert "already present" in suggest_config(report, "codex", repo=tmp_path)
     assert "No recurring" in suggest_config(report, minimum=2)
     assert "alwaysApply: true" in proposed_file("proposal.mdc", "", [Category.TEST_FAILURE])
+
+
+def test_fingerprint_and_solver_see_same_workspace_order(monkeypatch):
+    from agent_replay.adapters import Chat
+
+    payloads = []
+
+    def send(self, headers, body):
+        payloads.append(body["messages"][1]["content"])
+        return json.dumps(
+            {"choices": [{"message": {"content": '{"output":"hidden answer","files":{"a":"correct"}}'}}]}
+        )
+
+    monkeypatch.setattr(Chat, "_request", send)
+    adapter = Chat("http://localhost:1234", "fixture", 5)
+    first = task("fixture")
+    first.files = {"z": "last", "a": "initial"}
+    second = first.model_copy(update={"files": dict(reversed(first.files.items()))})
+    results = [run_suite([case], adapter, rule=Category.TEST_FAILURE) for case in (first, second)]
+    assert results[0]["tasks"] == results[1]["tasks"]
+    assert payloads[:2] == payloads[2:]
+    assert list(json.loads(payloads[1])["files"]) == ["AGENTS.md", "a", "z"]

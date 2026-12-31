@@ -36,7 +36,7 @@ class Trial:
 def _grade(
     task: EvalTask, submission: Submission, start: dict[str, str], sandbox: Sandbox | None, trial: Trial
 ):
-    workspace = start | submission.files
+    workspace = dict(sorted((start | submission.files).items()))
     try:
         validate_tree(workspace)
     except ValueError:
@@ -73,7 +73,8 @@ def _trial(task, attempt, variant, files, adapter, sandbox) -> Trial:
     trial = Trial(task.id, attempt, variant)
     start = time.monotonic()
     try:
-        answer = adapter.solve(task.prompt, files.copy())
+        # Match the canonical file order in EvalTask.fingerprint, in both arms.
+        answer = adapter.solve(task.prompt, dict(sorted(files.items())))
         trial.latency_ms = (
             answer.latency_ms
             if isinstance(adapter, Imported)
