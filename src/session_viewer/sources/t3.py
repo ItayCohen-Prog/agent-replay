@@ -102,6 +102,18 @@ def _j(text):
         return text
 
 
+def _record_time(row, runs):
+    payload = row.get("p") or {}
+    run = runs.get(row.get("run_id"), {})
+    ts = parse_ts(row.get("created_at") or payload.get("createdAt") or payload.get("completedAt")
+                  or row.get("updated_at"))
+    # Edits can arrive well after the original answer.
+    end = parse_ts(run.get("completed_at"))
+    if end is not None and ts is not None:
+        ts = min(end, ts)
+    return ts
+
+
 def _timeline(items, messages, runs):
     """Insert message-only rows in the turn stream without reordering ordinal items.
 
@@ -115,18 +127,44 @@ def _timeline(items, messages, runs):
         yield from items
         return
 
-    # Search each run separately. An earlier run may have been edited long
-    # after a later run completed. Only unlinked rows use the thread clock.
+    # The message projection sometimes omits run_id. Use an exact, unique
+    # run boundary when present, including when the entire run is messages.
+    boundaries = {}
+    for rid, run in runs.items():
+        for role, field in (("user", "requested_at"), ("assistant", "completed_at")):
+            ts = parse_ts(run.get(field))
+            if ts is not None:
+                key = (role, ts)
+                boundaries[key] = rid if key not in boundaries else None
+    linked, unlinked = [], []
+    for m in missing:
+        if not m.get("run_id"):
+            rid = boundaries.get((m.get("role"), parse_ts(m.get("created_at"))))
+            if rid:
+                m = {**m, "run_id": rid}
+        (linked if m.get("run_id") else unlinked).append(m)
+
+    # An unlinked message must be inserted against the complete linked
+    # timeline, including answers that exist only in the message projection.
+    stream = _insert_messages(items, linked, runs)
+    if unlinked:
+        stream = _insert_messages(list(stream), unlinked, runs)
+    yield from stream
+
+
+def _insert_messages(items, missing, runs):
+    if not missing:
+        yield from items
+        return
     anchors = {None: []}
     prompts = {}
     for i, it in enumerate(items):
         rid = it.get("run_id")
-        ip = it.get("p") or {}
-        ts = parse_ts(ip.get("createdAt") or ip.get("completedAt") or it.get("updated_at"))
+        ts = _record_time(it, runs)
         anchors[None].append((ts, i))
         if rid:
             anchors.setdefault(rid, []).append((ts, i))
-            if it.get("type") == "user_message":
+            if it.get("type") == "user_message" or it.get("role") == "user":
                 prompts.setdefault(rid, i)
 
     # Ordinal is authoritative. Cap late updates at the next item's time,
@@ -155,7 +193,9 @@ def _timeline(items, messages, runs):
         rid = m.get("run_id")
         assistant = m.get("role") == "assistant"
         run = runs.get(rid) or {}
-        ts = parse_ts(m.get("created_at") or run.get("completed_at" if assistant else "requested_at"))
+        ts = _record_time(m, runs)
+        if ts is None:
+            ts = parse_ts(run.get("completed_at" if assistant else "requested_at"))
         seq = anchors.get(rid, anchors[None])
         if rid in message_only:
             pos = message_only[rid]
@@ -216,7 +256,7 @@ def _with_run_status(timeline, runs):
 class T3Source(Source):
     name = SRC
     label = "T3 Code"
-    parser_version = 17
+    parser_version = 18
     incremental = False
 
     def watch_paths(self):

@@ -1423,3 +1423,109 @@ def test_successful_claude_command_preserves_json_file_contents(env, status_fiel
         (result,) = idx.conn.execute("SELECT text,text_len,tool FROM messages WHERE kind='tool_result'")
         assert tuple(result) == (raw, len(raw), None)
         assert not mine_index(idx).hit_counts
+
+
+def test_t3_projection_combinations_keep_turns_and_status_together(env):
+    from itertools import product
+
+    conn, archive, tmp = env
+    paths = []
+    # Every user/assistant row can be a turn item, a linked message, or
+    # an unlinked message. Exercise every combination across a run boundary.
+    for i, modes in enumerate(product(("item", "linked", "unlinked"), repeat=4)):
+        path = f"t3/threads/combination-{i}.jsonl"
+        paths.append(path)
+        rows = [
+            {"rec": "thread", "thread_id": f"combination-{i}"},
+            {
+                "rec": "runs",
+                "runs": [
+                    {
+                        "run_id": "r1",
+                        "requested_at": 1,
+                        "completed_at": 2,
+                        "model": "original",
+                        "status": "interrupted",
+                    },
+                    {
+                        "run_id": "r2",
+                        "requested_at": 3,
+                        "completed_at": 4,
+                        "model": "new",
+                        "status": "completed",
+                    },
+                ],
+            },
+        ]
+        for n, mode in enumerate(modes, 1):
+            role = "user" if n % 2 else "assistant"
+            rid = "r1" if n <= 2 else "r2"
+            row = {"id": str(n), "run_id": rid, "p": {"text": f"Text {n}"}}
+            if mode == "item":
+                row.update(rec="item", type=f"{role}_message", ordinal=n, updated_at=10 if n == 2 else n)
+            else:
+                row.update(
+                    rec="message", role=role, created_at=n, run_id=rid if mode == "linked" else None
+                )
+            rows.append(row)
+        write_jsonl(archive.path(path), rows)
+    index_paths(conn, archive, [T3Source()], paths)
+    with closing(Index.open(tmp / "index.db")) as idx:
+        report = mine_index(idx)
+        assert report.sessions_scanned == len(paths)
+        assert report.hit_counts == {"turn_aborted": len(paths)}
+        for session in report.sessions:
+            (hit,) = session.hits
+            task = extract_task(idx, session.session_id, seq=hit.seq)
+            assert (task.prompt, task.model) == ("Text 1", "original")
+            assert idx.turn_model(session.session_id, 3) == "new"
+
+
+def test_unlinked_prompt_sorts_after_linked_message_even_without_run_times(env):
+    conn, archive, tmp = env
+    path = "t3/threads/no-boundaries.jsonl"
+    write_jsonl(
+        archive.path(path),
+        [
+            {"rec": "thread", "thread_id": "no-boundaries"},
+            {
+                "rec": "runs",
+                "runs": [
+                    {"run_id": "r1", "model": "first", "status": "failed"},
+                    {"run_id": "r2", "model": "second"},
+                ],
+            },
+            {
+                "rec": "item",
+                "id": "u",
+                "type": "user_message",
+                "run_id": "r1",
+                "ordinal": 1,
+                "updated_at": 1,
+                "p": {"text": "First"},
+            },
+            {
+                "rec": "item",
+                "id": "b",
+                "type": "assistant_message",
+                "run_id": "r2",
+                "ordinal": 2,
+                "updated_at": 4,
+                "p": {"text": "Answer"},
+            },
+            {"rec": "message", "id": "v", "role": "user", "created_at": 3, "p": {"text": "Second"}},
+            {
+                "rec": "message",
+                "id": "a",
+                "role": "assistant",
+                "run_id": "r1",
+                "created_at": 2,
+                "p": {"text": "Partial"},
+            },
+        ],
+    )
+    index_paths(conn, archive, [T3Source()], [path])
+    with closing(Index.open(tmp / "index.db")) as idx:
+        (hit,) = mine_index(idx).sessions[0].hits
+        assert hit.prompt_seq == 0 and hit.model == "first"
+        assert extract_task(idx, hit.session_id, seq=hit.seq).prompt == "First"
