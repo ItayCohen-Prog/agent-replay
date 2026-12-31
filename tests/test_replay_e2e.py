@@ -1160,3 +1160,53 @@ def test_cursor_sdk_expired_run_keeps_partial_text_without_completing_the_turn(e
             idx.conn.execute("SELECT text FROM messages WHERE kind='output' AND final=0").fetchone()[0]
             == "I will inspect"
         )
+
+
+@pytest.mark.parametrize("updated", [2, 10, 1000])
+def test_late_t3_updates_do_not_move_a_later_answer_before_its_prompt(env, updated):
+    conn, archive, tmp = env
+    path = "t3/threads/two-runs.jsonl"
+    rows = [
+        {"rec": "thread", "thread_id": "two-runs"},
+        {"rec": "runs", "runs": [{"run_id": "r1", "model": "A"}, {"run_id": "r2", "model": "B"}]},
+        {
+            "rec": "item",
+            "run_id": "r1",
+            "ordinal": 0,
+            "id": "u",
+            "type": "user_message",
+            "p": {"text": "First", "createdAt": 1},
+        },
+        {
+            "rec": "item",
+            "run_id": "r1",
+            "ordinal": 1,
+            "id": "a",
+            "type": "assistant_message",
+            "updated_at": updated,
+            "p": {"text": "First answer"},
+        },
+        {
+            "rec": "item",
+            "run_id": "r2",
+            "ordinal": 2,
+            "id": "u2",
+            "type": "user_message",
+            "p": {"text": "Second", "createdAt": 3},
+        },
+        {
+            "rec": "message",
+            "run_id": "r2",
+            "id": "a2",
+            "role": "assistant",
+            "created_at": 4,
+            "p": {"text": "Second answer"},
+        },
+    ]
+    write_jsonl(archive.path(path), rows)
+    index_paths(conn, archive, [T3Source()], [path])
+    with closing(Index.open(tmp / "index.db")) as idx:
+        sid = "t3:two-runs"
+        assert [(m["kind"], m["final"]) for m in idx.messages(sid)] == [("user", 0), ("output", 1)] * 2
+        assert [extract_task(idx, sid, seq=i).model for i in (0, 2)] == ["A", "B"]
+        assert mine_index(idx).sessions_with_failures == 0

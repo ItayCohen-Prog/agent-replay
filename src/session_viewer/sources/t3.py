@@ -114,18 +114,29 @@ def _timeline(items, messages, runs):
         yield from items
         return
 
-    # Use creation time for insertion. Keep the search keys monotonic even if a
-    # late completion is the only clock available. Run bounds disambiguate ties.
-    times = []
-    first, end = {}, {}
+    # Search each run separately. An earlier run may have been edited long
+    # after a later run completed. Only unlinked rows use the thread clock.
+    anchors = {None: []}
+    prompts = {}
     for i, it in enumerate(items):
         rid = it.get("run_id")
-        if rid:
-            first.setdefault(rid, i)
-            end[rid] = i + 1
         ip = it.get("p") or {}
         ts = parse_ts(ip.get("createdAt") or ip.get("completedAt") or it.get("updated_at"))
-        times.append(max(times[-1] if times else 0, ts or 0))
+        anchors[None].append((ts, i))
+        if rid:
+            anchors.setdefault(rid, []).append((ts, i))
+            if it.get("type") == "user_message":
+                prompts.setdefault(rid, i)
+
+    # Ordinal is authoritative. Cap late updates at the next item's time,
+    # so an edit cannot drag every subsequent timestamp forward.
+    for sequence in anchors.values():
+        ceiling = float("inf")
+        for j in range(len(sequence) - 1, -1, -1):
+            ts, i = sequence[j]
+            if ts is not None:
+                ceiling = min(ts, ceiling)
+            sequence[j] = (ceiling, i)
 
     slots = {}
     run_order = {rid: i for i, rid in enumerate(runs)}
@@ -134,12 +145,17 @@ def _timeline(items, messages, runs):
         assistant = m.get("role") == "assistant"
         run = runs.get(rid) or {}
         ts = parse_ts(m.get("created_at") or run.get("completed_at" if assistant else "requested_at"))
-        lo, hi = first.get(rid, 0), end.get(rid, len(items))
-        if ts is None or lo == hi or times[hi - 1] == 0:
-            pos = hi if assistant else lo
+        seq = anchors.get(rid, anchors[None])
+        if not seq:
+            pos = 0
+        elif ts is None or seq[0][0] == float("inf"):
+            pos = seq[-1][1] + 1 if assistant else seq[0][1]
         else:
-            search = bisect_right if assistant else bisect_left
-            pos = search(times, ts, lo, hi)
+            # An answer follows items with the same timestamp. A prompt precedes them.
+            j = bisect_right(seq, (ts, len(items))) if assistant else bisect_left(seq, (ts, -1))
+            pos = seq[j][1] if j < len(seq) else seq[-1][1] + 1
+        if assistant and rid in prompts:
+            pos = max(pos, prompts[rid] + 1)
         slots.setdefault(pos, []).append((ts or 0, run_order.get(rid, -1), m))
 
     for i in range(len(items) + 1):
@@ -187,7 +203,7 @@ def _with_run_status(timeline, runs):
 class T3Source(Source):
     name = SRC
     label = "T3 Code"
-    parser_version = 15
+    parser_version = 16
     incremental = False
 
     def watch_paths(self):
