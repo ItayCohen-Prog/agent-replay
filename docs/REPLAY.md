@@ -158,3 +158,11 @@ uv build
 ```
 
 Pull the Python image first. Without the two environment variables pytest skips the container and browser suites. CI enables both with Docker and Chrome. All archive fixtures are synthetic. The endpoint integration test uses loopback HTTP. No paid provider or live user profiles are needed.
+
+With both host CLIs already installed, exercise marketplace installation and discovery in disposable profiles.
+
+```sh
+REPLAY_TEST_HOSTS=1 uv run --locked pytest -q tests/test_replay_hosts.py
+```
+
+Tested with Claude Code 2.1.346 and Codex 0.177.3. The Claude check requires a connected plugin server. The Codex check creates an ephemeral app-server thread and calls `failure_stats` against a synthetic index without starting a model turn. These optional host checks use a fresh home without inherited credentials. CI runs the shared stdio contract tests. T3 Code uses the [separate environment-level integration](../plugins/t3-code/README.md).
