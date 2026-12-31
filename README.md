@@ -2,6 +2,8 @@
 
 Session Viewer keeps a permanent copy of every AI agent conversation on your machine and lets you read, search and explore all of them in one place. It covers Claude Code, Codex, Cursor, T3 Code, Gemini CLI, Grok CLI, VS Code Copilot, OpenCode, Hermes and a few others.
 
+This repository is also the home of **Agent Replay**, which reads that archive and turns it into failure reports, eval tasks and config suggestions. Session Viewer still collects, indexes, searches and maps sessions the same way. See [Agent Replay](#agent-replay) and [docs/ROADMAP.md](docs/ROADMAP.md).
+
 Agent tools delete or rewrite their transcripts over time. Claude Code, for example, removes them after about 30 days. Every night a collector copies what is new into an archive. It never touches the originals. A local web UI then gives you:
 
 - **Map.** A zoomable semantic map of all your sessions. Zoomed out you see broad topics. Zoom in for sub-topics, then single sessions and their individual turns.
@@ -215,6 +217,41 @@ openai_model = "gpt-6-luna"
 
 `SESSION_VIEWER_OPENAI_KEY` or `OPENAI_API_KEY` in the environment take precedence over the key file.
 
+## Agent Replay
+
+Agent Replay is the next layer on top of Session Viewer. It does not replace the collector, the web UI or the map. It reads the same local index and asks: where did agents fail, and what eval or config change would catch that next time?
+
+This release is scaffolding. Working today:
+
+```bash
+# after session-viewer has built the index
+agent-replay report                 # heuristic failure report
+agent-replay report --json
+agent-replay suggest --target all   # CLAUDE.md / AGENTS.md / Cursor rule lines
+agent-replay extract <session-id>   # eval task JSON from one session
+agent-replay adapters               # Claude Code, Codex, Gemini CLI stubs
+agent-replay mcp                    # read-only MCP server on stdio
+```
+
+The miner classifies visible sessions into a fixed taxonomy: `api_error`, `turn_aborted`, `tool_error`, `test_failure`, `permission_denied`, `missing_path`, `user_correction`, `incomplete`, `context_pressure`. Classification is local regex over message kinds Session Viewer already stores. Hidden mirror sessions are skipped.
+
+An eval task records the original user prompt, provenance back to the session, and a grader. The default grader checks that a replayed answer still contains the original final answer; sessions with no final answer get a manual grader. Saving and loading a task is round-trip JSON.
+
+The MCP server exposes two read-only tools:
+
+| Tool | What it returns |
+|---|---|
+| `search_sessions` | Title / full-text hits over visible sessions |
+| `failure_stats` | Category counts from the miner |
+
+Point `AGENT_REPLAY_DB` at an `index.db` to use a non-default index. The server never writes.
+
+Plugin folders under [`plugins/`](plugins/README.md) are WIP skeletons for Claude Code, Codex and T3 Code. Each one documents how to launch `agent-replay mcp`.
+
+Stubbed for later milestones (see the roadmap): live re-runs through the Claude Code / Codex / Gemini CLI adapters, model-based graders, a UI for failure clusters, and published plugins.
+
+Privacy is unchanged: Agent Replay reads the local index. Tests use synthetic fixture sessions only. Do not commit real transcripts.
+
 ## Development
 
 ```bash
@@ -232,6 +269,9 @@ cd web && npm install && npm run dev     # proxies /api to 127.0.0.1:8765
 | `src/session_viewer/embedder.py`, `embed_service.py` | Local and OpenAI embeddings, the on-demand llama.cpp unit |
 | `src/session_viewer/mapper.py`, `labeler.py`, `titler.py`, `segmenter.py` | Layout, topics, topic names, session titles, sub-topics |
 | `src/session_viewer/server.py` | The HTTP API, documented in [docs/API.md](docs/API.md) |
+| `src/agent_replay/` | Failure mining, eval tasks, runner stubs, reports, config suggestions, MCP server |
+| `plugins/` | WIP plugin skeletons for Claude Code, Codex and T3 Code |
+| `docs/ROADMAP.md` | Milestones from this scaffold to the full Agent Replay product |
 | `web/` | The React UI (Vite, deck.gl) |
 | `deploy/` | Install script and systemd units |
 

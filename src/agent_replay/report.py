@@ -1,0 +1,36 @@
+"""Plain-text failure report."""
+
+from __future__ import annotations
+
+from .mining import FailureReport
+from .taxonomy import CATEGORY_HELP, FailureCategory
+
+
+def render_report(report: FailureReport, *, max_sessions: int = 20) -> str:
+    lines = [
+        "Agent Replay failure report",
+        f"Sessions scanned: {report.sessions_scanned}",
+        f"Sessions with failures: {report.sessions_with_failures}",
+        "",
+        "By category:",
+    ]
+    if not report.by_category:
+        lines.append("  (none)")
+    else:
+        ranked = sorted(report.by_category.items(), key=lambda kv: (-kv[1], kv[0]))
+        for cat, n in ranked:
+            help_ = CATEGORY_HELP.get(FailureCategory(cat), "")
+            lines.append(f"  {cat}: {n}  {help_}".rstrip())
+    lines += ["", "Sessions:"]
+    if not report.sessions:
+        lines.append("  (none)")
+    for sess in report.sessions[:max_sessions]:
+        cats = ", ".join(sorted({h.category.value for h in sess.hits}))
+        lines.append(f"  {sess.session_id}  [{sess.source}]  {sess.title}")
+        lines.append(f"    {cats}")
+        for hit in sess.hits[:4]:
+            lines.append(f"    - {hit.category.value}: {hit.evidence}")
+    if len(report.sessions) > max_sessions:
+        lines.append(f"  … {len(report.sessions) - max_sessions} more")
+    lines.append("")
+    return "\n".join(lines)

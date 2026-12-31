@@ -1,0 +1,8 @@
+{
+  "name": "agent-replay",
+  "version": "0.1.0",
+  "description": "WIP: search archived coding-agent sessions and read failure stats from Agent Replay.",
+  "author": {
+    "name": "Itay Avraham Cohen"
+  }
+}
