@@ -80,6 +80,17 @@ def test_ingest_to_score(env):
             "response_item",
             {"type": "function_call_output", "call_id": "c1", "output": "exit code 1\n1 failed"},
         ),
+        *[
+            (
+                "response_item",
+                {
+                    "type": "function_call_output",
+                    "call_id": f"flag-{flag}",
+                    "output": {"isError": flag, "content": "diagnostic"},
+                },
+            )
+            for flag in (True, False)
+        ],
     ]
     write_jsonl(
         archive.path(rel),
@@ -89,6 +100,9 @@ def test_ingest_to_score(env):
         ],
     )
     index_paths(conn, archive, [CodexSource()], [rel])
+    with closing(Index.open(tmp / "index.db")) as idx:
+        flagged = [hit for hit in mine_index(idx).sessions[0].hits if hit.evidence == "diagnostic"]
+        assert [(hit.seq, hit.category) for hit in flagged] == [(2, "tool_error")]
     report = json.loads(cli(tmp, "report", "--category", "test_failure", "--json"))
     assert report["by_category"] == {"test_failure": 1}
     session = report["sessions"][0]

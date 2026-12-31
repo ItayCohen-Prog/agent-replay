@@ -83,7 +83,7 @@ def strip_envelope(text: str) -> str:
 class CodexSource(Source):
     name = SRC
     label = "Codex"
-    parser_version = 7
+    parser_version = 8
 
     def mirror_roots(self) -> list[MirrorRoot]:
         return self._roots(home(".codex"), SRC)
@@ -503,10 +503,12 @@ class CodexSource(Source):
         if pt in ("custom_tool_call_output", "function_call_output", "local_shell_call_output", "tool_search_output"):
             call_id = p.get("call_id") or pid or nid
             out = p.get("output")
+            failed = isinstance(out, dict) and (out.get("isError") is True or out.get("is_error") is True)
             if isinstance(out, dict):
                 out = out.get("content") or out.get("output") or json_text(out)
             text = to_text(out)
-            job.message(sid, Msg("tool_result", text, f"res:{call_id}", author_kind="tool", **base))
+            job.message(sid, Msg("tool_result", text, f"res:{call_id}", author_kind="tool",
+                                 tool="error" if failed else None, **base))
             return
         if pt == "agent_message":
             raw = to_text(p.get("content"))
