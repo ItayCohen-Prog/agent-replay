@@ -109,5 +109,8 @@ suite and solver. Keep HTTP read-only. Package [Claude Code](https://code.claude
 and [Codex](https://developers.openai.com/plugins/build/plugins) marketplaces.
 [T3 Code supports agent tools over MCP](https://github.com/pingdotgg/t3code/blob/main/docs/user/tools.md).
 The [native plugin proposal](https://github.com/pingdotgg/t3code/discussions/31472)
-is a separate build. Ship the supported stdio integration, with the transport
-shape checked against the installed T3 build, instead of a non-loadable manifest.
+is a separate build. Ship the supported stdio integration instead of a
+non-loadable manifest. Comparing the settings example with the launch descriptor
+cannot show that T3 loads it. The acceptance check boots a disposable T3 server
+with that file and calls a tool from a thread. Only the model is scripted, so it
+needs no account and cannot touch the live T3 profile.
