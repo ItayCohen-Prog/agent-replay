@@ -686,3 +686,105 @@ def test_resumed_v1_history_keeps_unlinked_new_turns_without_repeating_imports(e
         task = extract_task(idx, sid)
         assert (task.prompt, task.model) == ("Fix price rounding", "later")
         assert idx.turn_model(sid, 0) == "earlier"
+
+
+@pytest.mark.parametrize("source", ["cursor", "t3"])
+@pytest.mark.parametrize("completion", ["failed", "completed"])
+def test_promptless_runs_do_not_inherit_a_request_or_override_the_prior_model(env, source, completion):
+    from session_viewer.sources.cursor import CursorSource
+
+    conn, archive, tmp = env
+    if source == "cursor":
+        path = "cursor/sdk/orphan.jsonl"
+        rows = [
+            {"rec": "agent", "name": "orphan"},
+            {
+                "rec": "run",
+                "run_id": "a",
+                "prompt": "<user_query>Update logo</user_query>",
+                "model": "A",
+                "status": "FINISHED",
+            },
+            {"rec": "item", "run_id": "a", "type": "text", "seq": 1, "text": "Logo updated"},
+            {
+                "rec": "run",
+                "run_id": "b",
+                "prompt": None,
+                "model": "B",
+                "status": "FAILED" if completion == "failed" else "FINISHED",
+            },
+            {
+                "rec": "item",
+                "run_id": "b",
+                "type": "tool",
+                "seq": 1,
+                "name": "pytest",
+                "status": "failed",
+                "result": "2 failed",
+            },
+            {"rec": "item", "run_id": "b", "type": "text", "seq": 2, "text": "Checking"},
+        ]
+        if completion == "failed":
+            rows.append({"rec": "item", "run_id": "b", "type": "status", "seq": 3, "status": "FAILED"})
+    else:
+        path = "t3/threads/orphan.jsonl"
+        rows = [
+            {"rec": "thread", "thread_id": "orphan"},
+            {
+                "rec": "runs",
+                "runs": [
+                    {"run_id": "a", "model": "A", "status": "completed"},
+                    {"run_id": "b", "model": "B", "status": completion},
+                ],
+            },
+            {
+                "rec": "item",
+                "run_id": "a",
+                "type": "user_message",
+                "ordinal": 1,
+                "id": "u",
+                "p": {"text": "Update logo"},
+            },
+            {
+                "rec": "item",
+                "run_id": "a",
+                "type": "assistant_message",
+                "ordinal": 2,
+                "id": "a",
+                "p": {"text": "Logo updated"},
+            },
+            {
+                "rec": "item",
+                "run_id": "b",
+                "type": "command_execution",
+                "ordinal": 3,
+                "id": "c",
+                "p": {"input": "pytest", "exitCode": 1, "output": "2 failed"},
+            },
+            {
+                "rec": "item",
+                "run_id": "b",
+                "type": "assistant_message",
+                "ordinal": 4,
+                "id": "b",
+                "p": {"text": "Checking"},
+            },
+        ]
+    write_jsonl(archive.path(path), rows)
+    index_paths(conn, archive, [CursorSource(), T3Source()], [path])
+    with closing(Index.open(tmp / "index.db")) as idx:
+        (session,) = mine_index(idx).sessions
+        sid = session.session_id
+        assert len(session.hits) == 2 + int(completion == "failed")
+        assert all(h.prompt_seq is None for h in session.hits)
+        assert [row["final"] for row in idx.messages(sid) if row["kind"] == "output"] == [
+            1,
+            int(completion == "completed"),
+        ]
+        with pytest.raises(ValueError, match="recorded request"):
+            extract_task(idx, sid)
+        for hit in session.hits:
+            with pytest.raises(ValueError, match="preceding prompt"):
+                extract_task(idx, sid, seq=hit.seq)
+        first = extract_task(idx, sid, seq=0)
+        assert (first.prompt, first.model, first.categories) == ("Update logo", "A", [])

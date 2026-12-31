@@ -293,7 +293,7 @@ def store_meta(con: sqlite3.Connection) -> dict:
 class CursorSource(Source):
     name = SRC
     label = "Cursor"
-    parser_version = 10
+    parser_version = 11
 
     def is_incremental(self, rel: str) -> bool:
         # IDE composer files are append-only logs where a bubble's latest copy wins.
@@ -939,9 +939,9 @@ class CursorSource(Source):
                 st["stopped"] = bool(d.get("error_code") or d.get("status") in TERMINAL_RUNS and d["status"] != "FINISHED")
                 ts = parse_ts(d.get("started_at") or d.get("created_at"))
                 job.session(sid, SRC, updated_at=parse_ts(d.get("finished_at")))
-                if d.get("prompt"):
-                    emit_prompt(job, sid, f"{d['run_id']}:prompt", d["prompt"], base, ts=ts,
-                                delegated=st.get("delegated") and d.get("turn_number") == 1)
+                query = emit_prompt(job, sid, f"{d['run_id']}:prompt", d.get("prompt") or "", base, ts=ts,
+                                    delegated=st.get("delegated") and d.get("turn_number") == 1)
+                st["promptless"] = not query
                 continue
             if rec != "item":
                 continue
@@ -950,6 +950,10 @@ class CursorSource(Source):
             b = {**base, "ts": parse_ts(d.get("ts"))}
             mk = dict(author_kind="model", author=model, model=model)
             t = d.get("type")
+            boundary = st.pop("promptless", False)
+            if boundary and t != "status":
+                job.message(sid, Msg("event", "Run started without a recorded request",
+                                     f"{d['run_id']}:boundary", tool="missing_prompt", **b))
             if t == "thinking":
                 job.message(sid, Msg("thinking", d.get("text") or "", nid, **mk, **b))
             elif t == "text":
@@ -958,7 +962,10 @@ class CursorSource(Source):
             elif t == "status":
                 text = f"Run {(d.get('status') or 'ended').lower()}" + (f": {d['error']}" if d.get("error") else "")
                 stopped = st.get("stopped") or d.get("error")
-                job.message(sid, Msg("event", text, nid, tool="run_status" if stopped else None, model=model, **b))
+                # When a run contains just its status, that existing event is
+                # the boundary. Avoid adding a second entry in the reader.
+                tool = "missing_prompt" if boundary else ("run_status" if stopped else None)
+                job.message(sid, Msg("event", text, nid, tool=tool, model=model, **b))
             elif t == "tool":
                 self._sdk_tool(job, sid, nid, d, mk, b)
 

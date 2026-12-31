@@ -332,7 +332,7 @@ def _with_run_status(timeline, runs):
 class T3Source(Source):
     name = SRC
     label = "T3 Code"
-    parser_version = 22
+    parser_version = 23
     incremental = False
 
     def watch_paths(self):
@@ -689,9 +689,29 @@ class T3Source(Source):
             stream = [it for it in stream if it.get("run_id")]
             fallback = [m for m in fallback if m.get("run_id")]
         timeline = _timeline(stream, fallback, runs)
+        previous_run = None
+        pending_request = False
         for m in _with_run_status(_by_run(timeline, runs), runs):
             mp = m.get("p") or {}
-            run = runs.get(m.get("run_id")) or {}
+            rid = m.get("run_id")
+            run = runs.get(rid) or {}
+            request = ((m.get("type") == "user_message" or m.get("role") == "user")
+                       and (mp.get("text") or "").strip()
+                       and not (mp.get("createdBy") == "agent" and
+                                (mp.get("delegatedCompletion") or mp.get("notification"))))
+            if rid and rid != previous_run:
+                # A partial export may contain tool activity without its prompt.
+                # Do not let it inherit a previous run's prompt or final answer.
+                if not request and not pending_request:
+                    job.message(sid, Msg("event", "Run started without a recorded request",
+                                         f"run-boundary:{rid}", tool="missing_prompt",
+                                         ts=parse_ts(run.get("requested_at"))))
+                previous_run = rid
+                pending_request = False
+            elif not rid and request:
+                pending_request = True
+            elif m.get("role") == "assistant" or m.get("type") == "assistant_message":
+                pending_request = False
             model = run.get("model") or default_model
             if m["rec"] == "run_status":
                 job.message(sid, Msg("event", f"Run {m['status']}", m["id"], ts=m["ts"],

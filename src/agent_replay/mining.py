@@ -188,6 +188,8 @@ def _scan(index: Index, row) -> list[FailureHit]:
         elif kind == "event":
             # Keep typed provider events detectable even with custom display titles.
             event = row["tool"]
+            if event == "missing_prompt":
+                prompt, answered = None, False
             if event in {"runtime.error", "error"} or _API.search(text):
                 categories.append(Category.API_ERROR)
             if event in {"run_interrupt_request", "run_interrupt_result", "run_status"} or _ABORT.search(

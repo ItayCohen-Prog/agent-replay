@@ -177,7 +177,8 @@ class Indexer:
                 self.conn.execute("UPDATE messages SET final=0 WHERE id=?", (prev,))
             self.conn.execute("UPDATE messages SET final=1 WHERE id=?", (new_id,))
             self._last_output[sid] = new_id
-        elif m.kind == "user" or (m.kind == "agent" and m.direction == "in"):
+        elif (m.kind == "user" or (m.kind == "agent" and m.direction == "in")
+              or (m.kind == "event" and m.tool == "missing_prompt")):
             self._last_output[sid] = None
 
     def add_link(self, src: str, dst: str, kind: str, message_uid: str | None, ts) -> None:

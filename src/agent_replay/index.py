@@ -120,14 +120,16 @@ class Index:
         """Use only this turn's last recorded respondent, never a later session majority."""
         model = None
         rows = self.conn.execute(
-            "SELECT kind,model FROM messages WHERE session_id=? AND inherited=0 AND seq>? "
+            "SELECT kind,model,tool FROM messages WHERE session_id=? AND inherited=0 AND seq>? "
             "AND (kind IN ('user','tool_call','output') OR (kind='agent' AND direction='in') "
-            "OR (kind='event' AND tool IN ('run_status','run_interrupt_request','run_interrupt_result','error'))) "
+            "OR (kind='event' AND tool IN ('run_status','run_interrupt_request','run_interrupt_result','error','missing_prompt'))) "
             "ORDER BY seq,id",
             (session_id, prompt_seq),
         )
         for row in rows:
-            if row["kind"] in ("user", "agent"):
+            if row["kind"] in ("user", "agent") or (
+                row["kind"] == "event" and row["tool"] == "missing_prompt"
+            ):
                 break
             if row["model"] and row["model"] != "<synthetic>":
                 model = row["model"]

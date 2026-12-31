@@ -138,7 +138,11 @@ def draft_fields(index: Index, session_id: str, *, seq: int | None = None) -> di
         if seq not in prompts:
             raise ValueError("select a prompt or signal with a preceding prompt")
     else:
-        seq = next((h.prompt_seq for h in hits if h.prompt_seq in prompts), next(iter(prompts)))
+        seq = next((h.prompt_seq for h in hits if h.prompt_seq in prompts), None)
+        if seq is None:
+            if hits:
+                raise ValueError("no signals have a recorded request. Select a prompt with --seq")
+            seq = next(iter(prompts))
     prompt = mask(prompts[seq])
     digest = hashlib.sha256(f"{session_id}\n{seq}\n{prompt}".encode()).hexdigest()[:16]
     return dict(
