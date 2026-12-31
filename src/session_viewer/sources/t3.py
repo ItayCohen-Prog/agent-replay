@@ -153,6 +153,30 @@ def _associate_runs(rows, runs):
                 value["run_id"] = rid
 
 
+def _merge_projections(items, messages):
+    """Combine duplicate message projections before filtering and clock inference.
+
+    Keep the item ordinal and native ID. Prefer the explicit run on either
+    projection over the item's edit time, and keep sender metadata from both.
+    """
+    for item in items:
+        if item.get("type") not in ("user_message", "assistant_message"):
+            continue
+        payload = item.get("p") or {}
+        message = messages.pop(payload.get("messageId"), None)
+        if message is None:
+            continue
+        if not item.get("run_id"):
+            item["run_id"] = message.get("run_id")
+        item["created_at"] = message.get("created_at")
+        original = message.get("p") or {}
+        item["p"] = {**original, **{k: v for k, v in payload.items() if v is not None}}
+        if not (payload.get("text") or "").strip() and original.get("text"):
+            item["p"]["text"] = original["text"]
+            item["_ref"] = message["_ref"]
+            item["id"] = message["id"]
+
+
 def _timeline(items, messages, runs):
     """Insert message-only rows in the turn stream without reordering ordinal items.
 
@@ -160,15 +184,13 @@ def _timeline(items, messages, runs):
     its creation, so a global sort on updated_at can move a tool past the next turn.
     """
     items.sort(key=lambda x: x.get("ordinal") or 0)
-    seen = {(it.get("p") or {}).get("messageId") for it in items}
-    missing = [m for m in messages if m["id"] not in seen]
-    _associate_runs(items + missing, runs)
-    if not missing:
+    _associate_runs(items + messages, runs)
+    if not messages:
         yield from items
         return
 
-    linked = [m for m in missing if m.get("run_id")]
-    unlinked = [m for m in missing if not m.get("run_id")]
+    linked = [m for m in messages if m.get("run_id")]
+    unlinked = [m for m in messages if not m.get("run_id")]
 
     # An unlinked message must be inserted against the complete linked
     # timeline, including answers that exist only in the message projection.
@@ -311,7 +333,7 @@ def _with_run_status(timeline, runs):
 class T3Source(Source):
     name = SRC
     label = "T3 Code"
-    parser_version = 20
+    parser_version = 21
     incremental = False
 
     def watch_paths(self):
@@ -661,6 +683,7 @@ class T3Source(Source):
         def keep(row):
             return not (imported and legacy and not row.get("run_id"))
 
+        _merge_projections(items.values(), messages)
         stream = [it for it in items.values() if keep(it)]
         fallback = [m for m in messages.values() if keep(m) and m["id"] not in legacy_ids]
         timeline = _timeline(stream, fallback, runs)
@@ -707,7 +730,7 @@ class T3Source(Source):
         status = it.get("status")
         failure = tool_status_text("", status)
         nid = it["id"]
-        ts = parse_ts(ip.get("completedAt") or ip.get("createdAt") or it.get("updated_at"))
+        ts = parse_ts(ip.get("completedAt") or ip.get("createdAt") or it.get("created_at") or it.get("updated_at"))
         base = dict(ts=ts, raw_ref=it["_ref"])
         mk = dict(author_kind="model", author=model, model=model)
         if typ == "user_message":

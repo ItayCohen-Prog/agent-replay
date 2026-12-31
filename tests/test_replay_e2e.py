@@ -1803,3 +1803,92 @@ def test_overlapping_t3_runs_keep_explicit_ownership_for_every_interleaving(env,
                 assert (task.prompt, task.model) == ("Fix price rounding", "A")
             second = [row["seq"] for row in idx.messages(session.session_id) if row["kind"] == "user"][1]
             assert idx.turn_model(session.session_id, second) == "B"
+
+
+@pytest.mark.parametrize("linked", ["message", "item", "neither"])
+@pytest.mark.parametrize("empty_item", [True, False])
+def test_duplicate_projection_keeps_best_run_link_before_time_inference(env, linked, empty_item):
+    conn, archive, tmp = env
+    rel = "t3/threads/copies.jsonl"
+    rows = [
+        {"rec": "thread", "thread_id": "copies"},
+        {
+            "rec": "runs",
+            "runs": [
+                {
+                    "run_id": "r1",
+                    "ordinal": 1,
+                    "model": "A",
+                    "status": "completed",
+                    "requested_at": 1,
+                    "completed_at": 5,
+                },
+                {
+                    "run_id": "r2",
+                    "ordinal": 2,
+                    "model": "B",
+                    "status": "failed",
+                    "requested_at": 4,
+                    "completed_at": 6,
+                },
+            ],
+        },
+        {
+            "rec": "item",
+            "id": "t",
+            "type": "command_execution",
+            "ordinal": 2,
+            "run_id": "r1",
+            "p": {"input": "test", "output": "1 failed", "exitCode": 1},
+        },
+        {
+            "rec": "item",
+            "id": "v",
+            "type": "user_message",
+            "ordinal": 3,
+            "run_id": "r2",
+            "p": {"text": "Edit README"},
+        },
+    ]
+    for i, role, text, ts in [(1, "user", "Fix price", 1), (4, "assistant", "Fixed", 5)]:
+        rows.extend(
+            [
+                {
+                    "rec": "item",
+                    "id": f"i{i}",
+                    "ordinal": i,
+                    "type": role + "_message",
+                    "run_id": "r1" if linked == "item" else None,
+                    "updated_at": 5.7,
+                    "p": {"messageId": f"m{i}", "text": "" if empty_item else text},
+                },
+                {
+                    "rec": "message",
+                    "id": f"m{i}",
+                    "role": role,
+                    "created_at": ts,
+                    "run_id": "r1" if linked == "message" else None,
+                    "p": {"text": text},
+                },
+            ]
+        )
+    write_jsonl(archive.path(rel), rows)
+    index_paths(conn, archive, [T3Source()], [rel])
+    with closing(Index.open(tmp / "index.db")) as idx:
+        sid = "t3:copies"
+        report = mine_index(idx)
+        assert report.hit_counts == {
+            "test_failure": 1,
+            "tool_error": 1,
+            "turn_aborted": 1,
+            "incomplete": 1,
+        }
+        assert [(h.prompt_seq, h.model) for h in report.sessions[0].hits] == [
+            (0, "A"),
+            (0, "A"),
+            (4, "B"),
+            (4, "B"),
+        ]
+        assert extract_task(idx, sid, seq=2).prompt == "Fix price"
+        assert extract_task(idx, sid, seq=5).prompt == "Edit README"
+        assert len(list(idx.messages(sid))) == 5
