@@ -102,6 +102,16 @@ def test_python_grading_separates_candidate_defects_from_broken_checks():
         ),
         ({"json.py": "def loads(value): return 0"}, "import json\nassert json.loads('1')==1", "fail"),
         ({"sys.py": "name='workspace'"}, "import sys", "import_conflict"),
+        (
+            {"pip/version.py": "version='broken'"},
+            "import pip\nassert pip.__version__",
+            "import_conflict",
+        ),
+        (
+            {"pip/version.py": "version='submitted'", "pip/__init__.py": ""},
+            "from pip.version import version\nassert version=='submitted'",
+            "pass",
+        ),
     ],
 )
 def test_grader_resolves_candidate_modules(files, check, expected):

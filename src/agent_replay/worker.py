@@ -4,7 +4,7 @@ import json
 import os
 import sys
 import traceback
-from importlib.machinery import FrozenImporter
+from importlib.machinery import FrozenImporter, PathFinder
 from pathlib import Path
 
 
@@ -35,12 +35,13 @@ def prepare_imports(files, workspace):
         root = path.parts[0] if len(path.parts) > 1 else path.stem
         if root in sys.builtin_module_names or root == "__main__" or FrozenImporter.find_spec(root):
             return False
-        if (
-            len(path.parts) > 1
-            and f"{root}/__init__.py" not in files
-            and (root in sys.stdlib_module_names or root in sys.modules)
-        ):
-            return False  # A namespace package can lose to an installed regular package.
+        if len(path.parts) > 1 and f"{root}/__init__.py" not in files:
+            # A regular package wins over namespace portions even when its
+            # directory comes later on sys.path. Probe without importing it.
+            if root in sys.modules or PathFinder.find_spec(root) is not None:
+                return False
+        if len(path.parts) > 1 and f"{root}.py" in files:
+            return False  # A module and package cannot both represent the same name.
         names.add(root)
     for key in tuple(sys.modules):
         if key.partition(".")[0] in names:

@@ -143,3 +143,19 @@ def test_preserve_exact_text_in_checks_code_and_prompt(tmp_path):
     assert run_suite([restored], Imported(path))["summary"]["baseline"]["pass"] == 1
     with pytest.raises(ValueError):
         ContainsGrader(needles=[" \n "])
+
+
+def test_namespace_conflicts_checked_before_imports(tmp_path, monkeypatch):
+    import sys
+
+    from agent_replay.worker import prepare_imports
+
+    # Simulate a not-yet-imported regular package installed in the verifier image.
+    name = "fixture_unloaded_package"
+    package = tmp_path / "site" / name
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("raise AssertionError('must not import')")
+    monkeypatch.syspath_prepend(str(package.parent))
+    assert name not in sys.modules
+    assert not prepare_imports({name + "/version.py": "def parse(s): return 'wrong'"}, tmp_path / "work")
+    assert name not in sys.modules

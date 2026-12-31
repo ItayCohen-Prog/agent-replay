@@ -80,7 +80,7 @@ consults the module cache before the file search path. Appending a workspace to
 that path can silently test the standard library instead of a submitted module.
 Prepare the isolated verifier first, then drop cached names corresponding to
 workspace modules and give the workspace priority. Reject ambiguous builtin,
-frozen and conflicting namespace imports. Keep the adapter's own imports separate.
+frozen and conflicting namespace imports. Check the runtime search path before loading a submitted namespace. A [regular package wins over namespace portions](https://peps.python.org/pep-0420/#specification) even when that package has never been imported. Keep the adapter's own imports separate.
 
 ## Measure instruction changes
 
