@@ -114,3 +114,45 @@ socket.getaddrinfo = blocked
     with pytest.raises(TimeoutError, match="provider timed out"):
         Chat("http://localhost:48888", "fixture", 3).solve("go", {})
     assert marker.exists() and monotonic() - start < 6
+
+
+@pytest.mark.parametrize(
+    ("payload", "valid"),
+    [({}, False), ({"cost_usd": 0}, False), ({"files": {}}, True), ({"output": ""}, True)],
+)
+def test_preservation_requires_an_explicit_candidate_across_adapters(
+    tmp_path, monkeypatch, payload, valid
+):
+    from agent_replay.adapters import Script
+    from agent_replay.evals import EvalTask, FileGrader
+    from agent_replay.runner import run_suite
+
+    raw = json.dumps(payload)
+    path = tmp_path / "answer.json"
+    path.write_text(raw)
+    task = EvalTask(
+        version=1,
+        id="preserve",
+        prompt="Keep the README",
+        files={"README": "ok"},
+        checks=[FileGrader(path="README", equals="ok")],
+    )
+
+    class Offline:
+        def run(self, **_):
+            return raw.encode()
+
+    chat = Chat("http://localhost:1234", "fixture", timeout=5)
+    monkeypatch.setattr(
+        chat, "_request", lambda headers, body: json.dumps({"choices": [{"message": {"content": raw}}]})
+    )
+    adapters = [Script(path, Offline()), chat]
+    if valid:
+        adapters.append(Imported(path))
+    else:
+        with pytest.raises(ExecutionError, match="invalid submission"):
+            Imported(path)
+    for adapter in adapters:
+        run = run_suite([task], adapter)
+        assert run["trials"][0]["status"] == ("pass" if valid else "fail")
+        assert run["summary"]["baseline"]["success_rate"] == int(valid)

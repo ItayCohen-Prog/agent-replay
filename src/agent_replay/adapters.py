@@ -49,7 +49,7 @@ class Script:
         try:
             return _parse(data)
         except ExecutionError:
-            return InvalidAnswer()
+            return InvalidAnswer(output="")
 
 
 class Imported:
@@ -156,6 +156,7 @@ class Chat:
                     usage["prompt_tokens"] * self.rates[0] + usage["completion_tokens"] * self.rates[1]
                 ) / 1_000_000
             metrics = InvalidAnswer(
+                output="",
                 cost_usd=cost,
                 served_model=result.get("model"),
                 input_tokens=usage["prompt_tokens"] if counters else None,
@@ -174,11 +175,10 @@ class Chat:
 
         try:
             payload = json.loads(message.get("content"))
-            if not isinstance(payload, dict) or not ("output" in payload or "files" in payload):
+            if not isinstance(payload, dict):
                 raise ValueError
             return Submission(
-                output=payload.get("output", ""),
-                files=payload.get("files", {}),
+                **{key: payload[key] for key in ("output", "files") if key in payload},
                 **metrics.model_dump(exclude={"files", "output"}),
             )
         except (ValueError, TypeError, RecursionError):

@@ -236,7 +236,7 @@ podman pull docker.io/library/python:3.13-slim-bookworm
 # The unchanged implementation fails the coupon test and exits 1.
 agent-replay run examples/replay/tasks --submission examples/replay/unchanged.json
 
-# The synthetic solver fixes it. A fresh verifier checks three cases.
+# The synthetic solver fixes it. A fresh verifier checks four cases.
 agent-replay run examples/replay/tasks --agent examples/replay/solver.py
 agent-replay runs
 ```

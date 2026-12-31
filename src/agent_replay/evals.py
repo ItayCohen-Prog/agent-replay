@@ -87,6 +87,8 @@ class Submission(Contract):
 
     @model_validator(mode="after")
     def valid(self):
+        if not self.model_fields_set.intersection({"output", "files"}):
+            raise ValueError("a submission must include output or files")
         validate_tree(self.files)
         return self
 
