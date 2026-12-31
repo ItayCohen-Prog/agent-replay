@@ -153,3 +153,29 @@ assert subprocess.run([sys.executable,'cli.py']).returncode == 0
     assert [t["status"] for t in run["trials"]] == ["pass", "fail"]
     assert run["summary"]["baseline"]["success_rate"] == 0.5
     assert "private output" not in str(run)
+
+
+def test_import_collision_is_attributed_to_original_or_submitted_tree():
+    from pathlib import Path
+
+    from agent_replay.evals import Submission, load_suite
+    from agent_replay.runner import run_suite
+
+    (task,) = load_suite(Path("examples/replay/tasks"))
+    sandbox = Sandbox(os.environ["REPLAY_TEST_ENGINE"])
+
+    class Conflicts:
+        name = fingerprint = "fixture"
+        extras = iter([{"sys.py": ""}, {"price/__init__.py": ""}, {}])
+
+        def solve(self, prompt, files):
+            return Submission(
+                files={"price.py": "def after_discount(a,b): return -1", **next(self.extras)}
+            )
+
+    run = run_suite([task], Conflicts(), repeat=2, sandbox=sandbox)
+    assert run["summary"]["baseline"]["fail"] == 2
+    assert all("conflicting Python module" in t["detail"] for t in run["trials"])
+    task.files["sys.py"] = ""
+    broken = run_suite([task], Conflicts(), sandbox=sandbox)
+    assert broken["summary"]["baseline"]["error"] == 1

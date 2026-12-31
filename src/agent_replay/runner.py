@@ -55,8 +55,17 @@ def _grade(
             if not sandbox:
                 raise ExecutionError("a Python check requires a container runtime")
             status = json.loads(
-                sandbox.run(role="check", output=submission.output, files=workspace, code=check.code)
+                sandbox.run(
+                    role="check",
+                    output=submission.output,
+                    files=workspace,
+                    starting_paths=sorted(start),
+                    code=check.code,
+                )
             )
+            if status == "candidate_conflict":
+                trial.status, trial.detail = "fail", "Candidate introduced a conflicting Python module"
+                return
             if status == "import_conflict":
                 raise ExecutionError(
                     "Workspace import conflicts with a built-in, frozen or namespace module"

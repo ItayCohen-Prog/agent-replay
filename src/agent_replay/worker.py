@@ -25,8 +25,8 @@ def candidate_failure(error, workspace):
     return any(local(frame.f_code.co_filename) for frame, _ in traceback.walk_tb(error.__traceback__))
 
 
-def prepare_imports(files, workspace):
-    """Make a submitted module win over an installed or bootstrap-cached one."""
+def import_names(files):
+    """Identify the modules or reject ambiguous imports without changing the runtime."""
     names = set()
     for name in files:
         path = Path(name)
@@ -34,15 +34,22 @@ def prepare_imports(files, workspace):
             continue
         root = path.parts[0] if len(path.parts) > 1 else path.stem
         if root in sys.builtin_module_names or root == "__main__" or FrozenImporter.find_spec(root):
-            return False
+            return None
         if len(path.parts) > 1 and f"{root}/__init__.py" not in files:
             # A regular package wins over namespace portions even when its
             # directory comes later on sys.path. Probe without importing it.
             if root in sys.modules or PathFinder.find_spec(root) is not None:
-                return False
+                return None
         if len(path.parts) > 1 and f"{root}.py" in files:
-            return False  # A module and package cannot both represent the same name.
+            return None  # A module and package cannot both represent the same name.
         names.add(root)
+    return names
+
+
+def prepare_imports(files, workspace):
+    names = import_names(files)
+    if names is None:
+        return False
     for key in tuple(sys.modules):
         if key.partition(".")[0] in names:
             del sys.modules[key]
@@ -69,8 +76,12 @@ def main():
     else:
         workspace = Path.cwd()
         check = compile(request["code"], "<check>", "exec")
-        if not prepare_imports(request["files"], workspace):
+        original = request.get("starting_paths", request["files"])
+        if import_names(original) is None:
             print(json.dumps("import_conflict"))
+            return
+        if not prepare_imports(request["files"], workspace):
+            print(json.dumps("candidate_conflict"))
             return
         # Reserve a non-inheritable copy of the protocol pipe. Redirect fd 1
         # itself so native writes and child processes also use the bounded log.
