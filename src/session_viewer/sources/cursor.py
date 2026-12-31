@@ -1238,9 +1238,10 @@ def _tool_outcome(item: dict) -> tuple[str, bool]:
     res = tool_result_envelope(item.get("result"))
     value = res.get("value") if isinstance(res, dict) else None
     status = tool_failure_status(res, value, item)
-    text = tool_status_text(_result_text(res), status)
+    text = _result_text(item.get("result"))
     if item.get("error"):
-        text = f"[error] {json_text(item['error'])}\n{_result_text(res)}".rstrip()
+        text = f"[error] {json_text(item['error'])}\n{text}".rstrip()
+    text = tool_status_text(text, status)
     if code := tool_exit_code(item, res, value):
         return f"[exit {code}]\n{text}".rstrip(), True
     return text, status is not None

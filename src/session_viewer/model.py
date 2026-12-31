@@ -189,7 +189,7 @@ def tool_result_envelope(value):
         return value
     if not isinstance(obj, dict):
         return value
-    if not any(k in obj for k in ("content", "output", "value", "stdout", "stderr", "text", "error")):
+    if not any(k in obj for k in ("content", "output", "value", "stdout", "stderr")):
         return value
     if any(k in obj for k in ("isError", "is_error", "status", "error")) or tool_exit_code(obj):
         return obj

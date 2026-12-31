@@ -87,7 +87,9 @@ def _tool_output(item: dict) -> tuple[str, bool]:
     data = out if isinstance(out, dict) else {}
     failed = any(r.get("isError") is True or r.get("is_error") is True for r in (item, data))
     body = data.get("content") or data.get("output") or data.get("stdout")
-    if body is not None or data.get("stderr"):
+    if isinstance(item.get("output"), str):
+        text = item["output"]
+    elif body is not None or data.get("stderr"):
         text = "\n".join(filter(None, (to_text(body), to_text(data.get("stderr")))))
     else:
         text = to_text(out)

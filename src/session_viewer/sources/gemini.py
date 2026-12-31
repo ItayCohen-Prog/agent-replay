@@ -126,14 +126,14 @@ class GeminiSource(Source):
         name = tc.get("name") or "tool"
         args = tc.get("args") or {}
         out_parts = []
-        display = tool_result_envelope(tc.get("resultDisplay"))
+        display = tc.get("resultDisplay")
         status = tool_failure_status(tc, display)
         code = tool_exit_code(tc, display)
         for r in tc.get("result") or []:
             resp = ((r or {}).get("functionResponse") or {}).get("response") if isinstance(r, dict) else None
             resp = tool_result_envelope(resp)
             if isinstance(resp, dict):
-                result = tool_result_envelope(resp.get("output"))
+                result = resp.get("output")
                 code = code or tool_exit_code(resp, result)
                 status = status or tool_failure_status(resp, result)
                 out_parts.append(to_text(result if result is not None else resp.get("error") or resp))

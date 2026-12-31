@@ -661,7 +661,7 @@ class T3Source(Source):
             code = tool_exit_code(ip, out)
             status = tool_failure_status(out, ip, it)
             if out is not None or status or code:
-                text = to_text(out.get("content") if isinstance(out, dict) and "content" in out else out)
+                text = to_text(ip.get("output"))
                 if code:
                     text = f"[exit {code}]\n{text}".rstrip()
                 job.message(sid, Msg("tool_result", tool_status_text(text, status), f"{nid}:out",

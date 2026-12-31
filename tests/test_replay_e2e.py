@@ -1394,3 +1394,32 @@ def test_completed_t3_delegations_still_respect_the_child_exit(env, serialized):
         assert [
             r[0] for r in idx.conn.execute("SELECT link_session FROM messages WHERE direction='reply'")
         ] == ["t3:c1"]
+
+
+@pytest.mark.parametrize("status_fields", [{"status": "failed"}, {"isError": True, "content": "result"}])
+def test_successful_claude_command_preserves_json_file_contents(env, status_fields):
+    from test_parsers import SID, _claude_main
+
+    from session_viewer.sources.claude import ClaudeSource
+
+    conn, archive, tmp = env
+    path = f"claude-code/projects/-home-x-proj/{SID}.jsonl"
+    raw = json.dumps(
+        {
+            **status_fields,
+            "text": "Old build failed",
+            "buildNumber": "52",
+            "branch": "fixture",
+            "log": "Important diagnostic evidence",
+        }
+    )
+    rows = _claude_main()
+    rows[2]["message"]["content"][0].update(name="Bash", input={"command": "cat build.json"})
+    rows[3]["message"]["content"][0].update(content=raw, is_error=False)
+    rows[3]["toolUseResult"] = {"exitCode": 0, "stdout": raw}
+    write_jsonl(archive.path(path), rows)
+    index_paths(conn, archive, [ClaudeSource()], [path])
+    with closing(Index.open(tmp / "index.db")) as idx:
+        (result,) = idx.conn.execute("SELECT text,text_len,tool FROM messages WHERE kind='tool_result'")
+        assert tuple(result) == (raw, len(raw), None)
+        assert not mine_index(idx).hit_counts
