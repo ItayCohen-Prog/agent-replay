@@ -85,6 +85,8 @@ def test_labelled_signals_and_confounders(tmp_path):
     cases = [
         ("tool_result", "[exit 0]\nOK", set()),
         ("tool_result", "[exit -1]\nStopped", {"tool_error"}),
+        ("tool_result", "[error] FAILED test_math.py::test_sum", {"tool_error", "test_failure"}),
+        ("tool_result", "[failed] FAIL src/example.test.ts", {"tool_error", "test_failure"}),
         ("tool_result", "[error] service unavailable", {"tool_error"}),
         ("tool_result", "[failed] blocked", {"tool_error"}),
         ("event", "Run failed: stopped", {"turn_aborted"}),

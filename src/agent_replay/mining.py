@@ -33,8 +33,9 @@ _CORRECTIONS = (
     "undo that",
 )
 _TEST = re.compile(
-    r"\bAssertionError\b|\b[1-9]\d* (?:tests? )?failed\b|^FAILED\s+\S+::|^FAIL\s+\S+\.(?:test|spec)\."
-    r"|^FAILED \((?:failures|errors)=[1-9]|^--- FAIL:|^test result: FAILED",
+    r"\bAssertionError\b|\b[1-9]\d* (?:tests? )?failed\b"
+    r"|^(?:\[(?:error|failed|cancelled|canceled|exit -?\d+)\][ \t]+)?"
+    r"(?:FAILED\s+\S+::|FAIL\s+\S+\.(?:test|spec)\.|FAILED \((?:failures|errors)=[1-9]|--- FAIL:|test result: FAILED)",
     re.I | re.M,
 )
 _PERMISSION = ("permission denied", "operation not permitted", "eacces", "not authorized")
