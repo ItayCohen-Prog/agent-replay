@@ -455,8 +455,9 @@ def test_t3_recovers_unique_run_intervals_without_guessing_on_overlap(env, proje
     index_paths(conn, archive, [T3Source()], paths)
     with closing(Index.open(tmp / "index.db")) as idx:
         report = mine_index(idx)
-        assert report.hit_counts == {"turn_aborted": 1, "incomplete": 1}
-        assert report.sessions[0].session_id == "t3:span-False"
+        assert report.hit_counts == {"turn_aborted": 3, "incomplete": 1}
+        ambiguous = next(s for s in report.sessions if s.session_id == "t3:span-True")
+        assert len(ambiguous.hits) == 2 and all(h.prompt_seq is None for h in ambiguous.hits)
         assert extract_task(idx, "t3:span-False", seq=0).model == "A"
         assert idx.turn_model("t3:span-True", 0) is None
 
@@ -788,3 +789,52 @@ def test_promptless_runs_do_not_inherit_a_request_or_override_the_prior_model(en
                 extract_task(idx, sid, seq=hit.seq)
         first = extract_task(idx, sid, seq=0)
         assert (first.prompt, first.model, first.categories) == ("Update logo", "A", [])
+
+
+@pytest.mark.parametrize("position", [0, 1, 2])
+def test_empty_stopped_run_has_a_signal_but_cannot_borrow_a_neighboring_prompt(env, position):
+    conn, archive, tmp = env
+    path = "t3/threads/no-records.jsonl"
+    runs = [
+        {"run_id": "a", "status": "completed", "model": "A"},
+        {"run_id": "b", "status": "completed", "model": "B"},
+    ]
+    runs.insert(position, {"run_id": "empty", "status": "failed", "model": "C"})
+    rows = [{"rec": "thread", "thread_id": "no-records"}, {"rec": "runs", "runs": runs}]
+    for n, rid in enumerate(("a", "b")):
+        rows.extend(
+            [
+                {
+                    "rec": "item",
+                    "run_id": rid,
+                    "id": rid + "-u",
+                    "ordinal": 2 * n,
+                    "type": "user_message",
+                    "p": {"text": "Request " + rid},
+                },
+                {
+                    "rec": "item",
+                    "run_id": rid,
+                    "id": rid + "-a",
+                    "ordinal": 2 * n + 1,
+                    "type": "assistant_message",
+                    "p": {"text": "Done."},
+                },
+            ]
+        )
+    write_jsonl(archive.path(path), rows)
+    index_paths(conn, archive, [T3Source()], [path])
+    with closing(Index.open(tmp / "index.db")) as idx:
+        report = mine_index(idx)
+        assert report.hit_counts == {"turn_aborted": 1}
+        (hit,) = report.sessions[0].hits
+        assert hit.prompt_seq is None and hit.seq == 2 * position
+        with pytest.raises(ValueError, match="recorded request"):
+            extract_task(idx, hit.session_id)
+        outputs = [m["final"] for m in idx.messages(hit.session_id) if m["kind"] == "output"]
+        assert outputs == [1, 1]
+        assert [
+            idx.turn_model(hit.session_id, m["seq"])
+            for m in idx.messages(hit.session_id)
+            if m["kind"] == "user"
+        ] == ["A", "B"]

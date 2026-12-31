@@ -290,6 +290,12 @@ def _by_run(timeline, runs):
             rows_by_run[rid] = [row]
         else:
             rows_by_run[rid].append(row)
+    # A provider can stop before any items are finalized. Keep its position
+    # among the other runs, even when there is no prompt to replay.
+    for rid, run in runs.items():
+        if rid not in rows_by_run and _stopped(run):
+            rows_by_run[rid] = [{"rec": "empty_run", "run_id": rid}]
+            order.append((rid, None))
     # The runs projection is exported in ordinal order. Keep unknown runs
     # and messages outside a run in their original positions.
     known = iter(sorted((rid for rid in runs if rid in rows_by_run),
@@ -314,6 +320,12 @@ def _with_run_status(timeline, runs):
             if row.get("type") == "assistant_message" and _stopped(row):
                 failed[rid] = _stopped(row)
     for row in rows:
+        if row.get("rec") == "empty_run":
+            rid = row["run_id"]
+            run = runs[rid]
+            yield {"rec": "run_status", "run_id": rid, "id": f"run-status:{rid}", "empty": True,
+                   "status": _stopped(run), "ts": parse_ts(run.get("completed_at"))}
+            continue
         yield row
         rid = row.get("run_id")
         if rid:
@@ -332,7 +344,7 @@ def _with_run_status(timeline, runs):
 class T3Source(Source):
     name = SRC
     label = "T3 Code"
-    parser_version = 23
+    parser_version = 24
     incremental = False
 
     def watch_paths(self):
@@ -702,7 +714,7 @@ class T3Source(Source):
             if rid and rid != previous_run:
                 # A partial export may contain tool activity without its prompt.
                 # Do not let it inherit a previous run's prompt or final answer.
-                if not request and not pending_request:
+                if not request and not pending_request and not m.get("empty"):
                     job.message(sid, Msg("event", "Run started without a recorded request",
                                          f"run-boundary:{rid}", tool="missing_prompt",
                                          ts=parse_ts(run.get("requested_at"))))
@@ -715,7 +727,7 @@ class T3Source(Source):
             model = run.get("model") or default_model
             if m["rec"] == "run_status":
                 job.message(sid, Msg("event", f"Run {m['status']}", m["id"], ts=m["ts"],
-                                     tool="run_status", model=model))
+                                     tool="missing_prompt" if m.get("empty") else "run_status", model=model))
                 continue
             if m["rec"] == "item":
                 self._item(job, sid, m, mp, model, run)
