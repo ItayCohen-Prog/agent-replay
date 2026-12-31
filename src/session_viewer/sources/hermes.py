@@ -131,7 +131,7 @@ class HermesSource(Source):
         if ctx.get_cursor(SRC, "db_stamp") == stamp and not ctx.full:
             return []
         try:
-            con = sqlite3.connect(f"file:{STATE_DB}?mode=ro", uri=True, timeout=10)
+            con = sqlite3.connect(STATE_DB.resolve().as_uri() + "?mode=ro", uri=True, timeout=10)
             con.execute("PRAGMA query_only=ON")
             try:
                 changed = export_state_db(con, ctx, SRC, str(STATE_DB), "state")

@@ -82,7 +82,7 @@ class OpenCodeSource(Source):
             if ctx.get_cursor(SRC, f"sig:{store}") == sig and not ctx.full:
                 continue
             try:
-                con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=10)
+                con = sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True, timeout=10)
                 try:
                     changed += _export_store(ctx, con, db, SRC, store, lambda k: k)
                 finally:

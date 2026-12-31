@@ -65,7 +65,7 @@ _MONTHS = {m: i for i, m in enumerate(("Jan", "Feb", "Mar", "Apr", "May", "Jun",
 
 # -- helpers shared by the four stores ---------------------------------------------------
 def _ro(path: Path) -> sqlite3.Connection:
-    con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=10)
+    con = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=10)
     con.execute("PRAGMA query_only=ON")
     return con
 

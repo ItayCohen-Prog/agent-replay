@@ -343,7 +343,7 @@ class T3Source(Source):
         if not DB.exists():
             return []
         try:
-            con = sqlite3.connect(f"file:{DB}?mode=ro", uri=True, timeout=10)
+            con = sqlite3.connect(DB.resolve().as_uri() + "?mode=ro", uri=True, timeout=10)
             con.execute("PRAGMA query_only=ON")
         except sqlite3.Error:
             return []

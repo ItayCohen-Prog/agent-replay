@@ -169,3 +169,23 @@ def test_only_page_evidence_is_materialized_and_cache_keeps_no_excerpts(tmp_path
     assert len(visible) == 1 and "FAILED" in visible[0].evidence
     assert "FAILED" not in str(cache.entries)
     assert mine_index(idx, cache=cache).summary() == report.summary()
+
+
+def test_archive_path_is_a_literal_path_even_with_sqlite_uri_characters(tmp_path, monkeypatch):
+    from contextlib import closing
+
+    def archive(dir_name, sid):
+        return write_index(
+            tmp_path / dir_name / "index.db",
+            [{"id": sid, "source": "codex", "messages": [("user", "fixture archive")]}],
+        )
+
+    archive("review folder", "different")
+    for directory in ("review%20folder", "review#folder", "review?folder", "review & résumé"):
+        db = archive(directory, "selected")
+        monkeypatch.setenv("AGENT_REPLAY_DB", str(db))
+        with closing(Index.open()) as idx:
+            assert [s["id"] for s in idx.visible_sessions()] == ["selected"]
+            assert idx.conn.execute("PRAGMA query_only").fetchone()[0] == 1
+            assert Path(idx.conn.execute("PRAGMA database_list").fetchone()[2]) == db
+        assert not (tmp_path / "review").exists()

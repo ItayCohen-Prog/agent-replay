@@ -240,7 +240,7 @@ class HostImport:
                 src = Path(f"{db}{suffix}")
                 if src.exists():
                     shutil.copyfile(src, d / f"{db.name}{suffix}")
-            con = sqlite3.connect(f"file:{d / db.name}?mode=ro", uri=True, timeout=10)
+            con = sqlite3.connect((d / db.name).resolve().as_uri() + "?mode=ro", uri=True, timeout=10)
             con.execute("PRAGMA query_only=ON")
             try:
                 yield con

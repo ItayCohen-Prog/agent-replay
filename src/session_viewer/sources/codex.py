@@ -130,7 +130,7 @@ class CodexSource(Source):
         if ctx.get_cursor(SRC, "state_stamp") == stamp and not ctx.full:
             return []
         try:
-            con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)
+            con = sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)
             try:
                 out = _state_records(con)
             finally:
