@@ -292,7 +292,7 @@ def store_meta(con: sqlite3.Connection) -> dict:
 class CursorSource(Source):
     name = SRC
     label = "Cursor"
-    parser_version = 5
+    parser_version = 6
 
     def is_incremental(self, rel: str) -> bool:
         # IDE composer files are append-only logs where a bubble's latest copy wins.
@@ -892,19 +892,18 @@ class CursorSource(Source):
             if tf:
                 name = tf.get("name") or "tool"
                 args = _j(tf.get("params")) or _j(tf.get("rawArgs")) or {}
-                if name in TASK_TOOLS and isinstance(args, dict):
+                text, failed = _tool_outcome(tf)
+                delegated = name in TASK_TOOLS and isinstance(args, dict)
+                if delegated:
                     job.message(sid, Msg("agent", task_text(args), bid, direction="out",
                                          recipient=args.get("subagent_type") or "sub-agent", tool=name, **mk, **b))
+                else:
+                    job.message(sid, Msg("tool_call", json_text(args), bid, tool=name, **mk, **b))
+                if delegated and not failed:
                     if tf.get("result") is not None:
-                        job.message(sid, Msg("agent", _result_text(tf.get("result")), f"{bid}:out",
-                                             author_kind="model", author="sub-agent", direction="reply",
-                                             tool=name, **b))
-                    continue
-                job.message(sid, Msg("tool_call", json_text(args), bid, tool=name, **mk, **b))
-                if tf.get("result") is not None or tf.get("error"):
-                    text = _result_text(tf.get("result")) if tf.get("result") is not None else ""
-                    if tf.get("error"):
-                        text = (f"[error] {json_text(tf['error'])}\n" + text).strip()
+                        job.message(sid, Msg("agent", text, f"{bid}:out", author_kind="model",
+                                             author="sub-agent", direction="reply", tool=name, **b))
+                elif tf.get("result") is not None or failed:
                     job.message(sid, Msg("tool_result", text, f"{bid}:out", author_kind="tool", tool=name, **b))
             if (d.get("text") or "").strip():
                 job.message(sid, Msg("output", d["text"], bid, **mk, **b))
@@ -962,19 +961,18 @@ class CursorSource(Source):
         name = d.get("name") or "tool"
         args = d.get("args") or {}
         res = d.get("result")
-        status = d.get("status")
+        text, failed = _tool_outcome(d)
         rb = {**b, "ts": parse_ts(d.get("done_ts")) or b["ts"]}
         if name in TASK_TOOLS and isinstance(args, dict):
             job.message(sid, Msg("agent", task_text(args), nid, direction="out",
                                  recipient=args.get("subagent_type") or "sub-agent", tool="task", **mk, **b))
-            if tool_status_text("", status):
-                job.message(sid, Msg("tool_result", tool_status_text(_result_text(res), status),
+            if failed:
+                job.message(sid, Msg("tool_result", text,
                                      f"{nid}:out", author_kind="tool", tool="task", **rb))
             elif res is not None:
                 job.message(sid, Msg("agent", _task_result(res), f"{nid}:out", author_kind="model",
                                      author="sub-agent", direction="reply", tool="task", **rb))
             return
-        text = tool_status_text(_result_text(res), status)
         tool = name
         if name == "mcp" and isinstance(args, dict):
             short = args.get("toolName") or args.get("name") or ""
@@ -1057,8 +1055,8 @@ class CursorSource(Source):
                             job.message(sid, Msg("tool_call", json_text(args), nid, tool=name, **mk, **base))
                 elif role == "tool" and pt == "tool-result":
                     name = part.get("toolName") or "tool"
-                    text = _result_text(part.get("result"))
-                    if calls.get(part.get("toolCallId")) == "task":
+                    text, failed = _tool_outcome(part)
+                    if calls.get(part.get("toolCallId")) == "task" and not failed:
                         job.message(sid, Msg("agent", text, nid, author_kind="model", author="sub-agent",
                                              direction="reply", tool=name, **base))
                     else:
@@ -1229,6 +1227,25 @@ def _compact_cli_content(content):
         p = {k: v for k, v in part.items() if k not in ("providerOptions", "experimental_content", "signature")}
         out.append(p)
     return out
+
+
+def _tool_outcome(item: dict) -> tuple[str, bool]:
+    """Cursor can carry the status alongside the result or inside its envelope."""
+    res = item.get("result")
+    text = _result_text(res)
+    failed = False
+    for data in (item, res):
+        if not isinstance(data, dict):
+            continue
+        status = data.get("status")
+        if data.get("isError") is True or data.get("is_error") is True or data.get("error"):
+            status = "error"
+        if tool_status_text("", status):
+            failed = True
+            text = tool_status_text(text, status)
+    if item.get("error"):
+        text = f"[error] {json_text(item['error'])}\n{_result_text(res)}".rstrip()
+    return text, failed
 
 
 def _result_text(res) -> str:

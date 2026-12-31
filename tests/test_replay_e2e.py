@@ -653,3 +653,41 @@ def test_exported_item_status_reaches_replay_without_a_nested_error(env):
         for session in report.sessions:
             assert session.session_id.endswith("fixture-failed")
             assert [h.evidence for h in session.hits] == ["[failed] diagnostic", "[failed]"]
+
+
+def test_cursor_ide_export_preserves_tool_and_delegation_status(env):
+    from session_viewer.sources.cursor import CursorSource, _compact_bubble
+
+    conn, archive, tmp = env
+    paths = []
+    for status in ("failed", "error", "cancelled", "completed"):
+        path = f"cursor/ide/fixture-{status}.jsonl"
+        paths.append(path)
+        rows = [
+            {"type": 1, "text": f"Run {status} example"},
+            {
+                "type": 2,
+                "toolFormerData": {"name": "read", "status": status, "result": {"stdout": "diagnostic"}},
+            },
+            {"type": 2, "toolFormerData": {"name": "lint", "status": status}},
+            {
+                "type": 2,
+                "toolFormerData": {"name": "Task", "status": status, "result": "child response"},
+            },
+            {"type": 2, "text": "Done."},
+        ]
+        write_jsonl(
+            archive.path(path),
+            [
+                {"rec": "composer", "id": f"fixture-{status}"},
+                *[_compact_bubble({**row, "bubbleId": f"b{i}"}) for i, row in enumerate(rows)],
+            ],
+        )
+    index_paths(conn, archive, [CursorSource()], paths)
+    with closing(Index.open(tmp / "index.db")) as idx:
+        report = mine_index(idx)
+        assert report.sessions_scanned == 4 and report.by_category == {"tool_error": 3}
+        for session in report.sessions:
+            assert len(session.hits) == 3 and not session.session_id.endswith("completed")
+            assert "diagnostic" in session.hits[0].evidence
+            assert "child response" in session.hits[-1].evidence
