@@ -674,7 +674,9 @@ class T3Source(Source):
                                  recipient=ip.get("driver") or "sub-agent", link_session=child, tool="subagent",
                                  **mk, **base))
             out = tool_result_envelope(ip.get("result"))
-            result = to_text(out)
+            result = to_text(ip.get("result"))
+            if code := tool_exit_code(out, ip, it):
+                result = f"[exit {code}]\n{result}".rstrip()
             status = tool_failure_status(out, ip, it)
             if status:
                 job.message(sid, Msg("tool_result", tool_status_text(result, status), f"{nid}:result",

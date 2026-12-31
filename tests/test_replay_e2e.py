@@ -1356,3 +1356,41 @@ def test_t3_provider_failure_and_turn_outcome_are_separate_signals(env, event):
             expected["api_error"] = 1
         assert report.hit_counts == expected
         assert all(h.model == "attempted" for h in report.sessions[0].hits)
+
+
+@pytest.mark.parametrize("serialized", [True, False])
+def test_completed_t3_delegations_still_respect_the_child_exit(env, serialized):
+    conn, archive, tmp = env
+    path = "t3/threads/children.jsonl"
+    rows = [
+        {"rec": "thread", "thread_id": "children"},
+        {"rec": "item", "id": "u", "type": "user_message", "ordinal": 0, "p": {"text": "Investigate"}},
+    ]
+    for i, code in enumerate((0, 1, -9), 1):
+        result = {"exitCode": code, "content": "No conclusion"}
+        rows.append(
+            {
+                "rec": "item",
+                "type": "subagent",
+                "id": f"a{i}",
+                "ordinal": i,
+                "status": "completed",
+                "p": {
+                    "prompt": "Inspect",
+                    "childThreadId": f"c{i}",
+                    "result": json.dumps(result) if serialized else result,
+                },
+            }
+        )
+    rows.append(
+        {"rec": "item", "id": "out", "type": "assistant_message", "ordinal": 4, "p": {"text": "Done"}}
+    )
+    write_jsonl(archive.path(path), rows)
+    index_paths(conn, archive, [T3Source()], [path])
+    with closing(Index.open(tmp / "index.db")) as idx:
+        report = mine_index(idx)
+        assert report.hit_counts == {"tool_error": 2}
+        assert [h.evidence.split("]")[0] for h in report.sessions[0].hits] == ["[exit 1", "[exit -9"]
+        assert [
+            r[0] for r in idx.conn.execute("SELECT link_session FROM messages WHERE direction='reply'")
+        ] == ["t3:c1"]

@@ -205,7 +205,7 @@ def tool_failure_status(*records) -> str | None:
             return "error"
         if tool_status_text("", data.get("status")):
             return data["status"]
-    return None
+    return "error" if tool_exit_code(*records) is not None else None
 
 
 def tool_exit_code(*records) -> int | None:
