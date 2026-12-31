@@ -645,7 +645,10 @@ class T3Source(Source):
             self._legacy_tool(job, sid, nid, d, p, mk, base)
         elif kind == "task.completed":
             summary = p.get("summary") or d.get("summary") or kind
-            if p.get("title") and summary.strip() != (p.get("title") or "").strip():
+            if tool_status_text("", p.get("status")):
+                job.message(sid, Msg("tool_result", tool_status_text(summary, p["status"]), nid,
+                                     author_kind="tool", tool="task", **base))
+            elif p.get("title") and summary.strip() != (p.get("title") or "").strip():
                 # A sub-agent (Claude Task/Agent) handing back its result; the record names
                 # the model it ran on.
                 sub_model = p.get("model")
@@ -669,6 +672,16 @@ class T3Source(Source):
         name = data.get("toolName") or it or "tool"
         inp = data.get("input")
         result = data.get("result")
+        # Earlier T3 versions kept terminal status on the activity, item or result.
+        status = None
+        for record in (p, data, item, result, item.get("result")):
+            if not isinstance(record, dict):
+                continue
+            if record.get("isError") is True or record.get("is_error") is True or record.get("error"):
+                status = "error"
+                break
+            if tool_status_text("", record.get("status")):
+                status = record["status"]
         if inp is None and item:
             # Codex items carry their own input and output.
             if it == "command_execution":
@@ -693,6 +706,10 @@ class T3Source(Source):
                     job.message(sid, Msg("agent", item["prompt"], nid, direction="out", tool=tool,
                                          recipient=", ".join(item.get("receiverThreadIds") or []) or "sub-agent",
                                          **mk, **base))
+                    if status:
+                        text = to_text(item.get("error") or item.get("result"))
+                        job.message(sid, Msg("tool_result", tool_status_text(text, status), f"{nid}:out",
+                                             author_kind="tool", tool=tool, **base))
                     return
                 name, inp = f"collaboration.{tool}", {k: v for k, v in item.items() if k not in ("type", "id")}
         short = name.split("__")[-1]
@@ -702,7 +719,11 @@ class T3Source(Source):
             job.message(sid, Msg("agent", (f"**{desc}**\n\n" if desc else "") + prompt, nid, direction="out",
                                  recipient=inp.get("subagent_type") or "sub-agent", tool=name, **mk, **base))
             text = to_text(result.get("content") if isinstance(result, dict) else result) if result is not None else ""
-            if text and not text.startswith("Async agent launched"):
+            if status:
+                text = text or to_text(result)
+                job.message(sid, Msg("tool_result", tool_status_text(text, status), f"{nid}:out",
+                                     author_kind="tool", tool=name, **base))
+            elif text and not text.startswith("Async agent launched"):
                 sub_model = (result.get("resolvedModel") or result.get("model")) if isinstance(result, dict) else None
                 job.message(sid, Msg("agent", text, f"{nid}:out", author_kind="model",
                                      author=sub_model or "sub-agent", model=sub_model,
@@ -724,14 +745,13 @@ class T3Source(Source):
             text = json_text(inp) if inp is not None and not isinstance(inp, str) else (
                 inp or p.get("detail") or d.get("summary") or "")
             job.message(sid, Msg("tool_call", text, nid, tool=name, **mk, **base))
-        if result is not None and result != "":
+        if status or result not in (None, ""):
             if isinstance(result, dict) and "content" in result:
                 text = to_text(result["content"])
-                if result.get("is_error") or result.get("isError"):
-                    text = f"[error] {text}"
             else:
                 text = to_text(result) if not isinstance(result, dict) else json_text(result)
-            job.message(sid, Msg("tool_result", text, f"{nid}:out", author_kind="tool", tool=name, **base))
+            job.message(sid, Msg("tool_result", tool_status_text(text, status), f"{nid}:out",
+                                 author_kind="tool", tool=name, **base))
 
     # -- cross-source reconciliation -----------------------------------------------------
     def finalize(self, indexer) -> None:

@@ -862,3 +862,63 @@ def test_recovered_errors_keep_their_provider_or_tool_attribution(env):
             (hit,) = session.hits
             assert message in hit.evidence and hit.prompt_seq == 0
             assert hit.category == ("tool_error" if session.source == "gemini" else "api_error")
+
+
+def test_legacy_t3_status_survives_a_successful_final_answer(env):
+    conn, archive, tmp = env
+    rel = "t3/threads/fixture-v1.jsonl"
+    tools = [
+        {
+            "toolName": "Agent",
+            "input": {"prompt": "Inspect"},
+            "result": {"status": "failed", "content": "diagnostic"},
+        },
+        {"item": {"tool": "spawn", "prompt": "Inspect", "status": "declined"}},
+        {"item": {"tool": "spawn", "prompt": "Inspect", "status": "completed"}},
+        {"item": {"status": "failed", "command": "lint", "aggregatedOutput": ""}},
+        {
+            "toolName": "Agent",
+            "input": {"prompt": "Inspect"},
+            "result": {"status": "completed", "content": "diagnostic"},
+        },
+    ]
+    kinds = ["tool", "collab_agent_tool_call", "collab_agent_tool_call", "command_execution", "tool"]
+    write_jsonl(
+        archive.path(rel),
+        [
+            {"rec": "thread", "thread_id": "fixture-v1"},
+            {
+                "rec": "legacy_message",
+                "message_id": "u",
+                "role": "user",
+                "text": "Investigate",
+                "sequence": 0,
+            },
+            *[
+                {
+                    "rec": "legacy_activity",
+                    "kind": "tool.completed",
+                    "sequence": i,
+                    "activity_id": str(i),
+                    "payload": {"itemType": kind, "data": data},
+                }
+                for i, (kind, data) in enumerate(zip(kinds, tools, strict=True), 1)
+            ],
+            {
+                "rec": "legacy_message",
+                "message_id": "a",
+                "role": "assistant",
+                "text": "All done.",
+                "sequence": 10,
+            },
+        ],
+    )
+    index_paths(conn, archive, [T3Source()], [rel])
+    with closing(Index.open(tmp / "index.db")) as idx:
+        report = mine_index(idx)
+        assert report.by_category == {"tool_error": 1}
+        assert [hit.evidence for hit in report.sessions[0].hits] == [
+            "[failed] diagnostic",
+            "[error] declined",
+            "[failed]",
+        ]
