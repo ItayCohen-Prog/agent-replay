@@ -57,7 +57,7 @@ function DraftEditor({ draft }: { draft: Draft }) {
   const [prompt, setPrompt] = useState(draft.prompt);
   const [expected, setExpected] = useState("");
   function save() {
-    const checks = expected.trim() ? [{ kind: "contains", needles: [expected.trim()] }] : [];
+    const checks = expected.trim() ? [{ kind: "contains", needles: [expected] }] : [];
     const content = JSON.stringify({ ...draft, prompt, checks }, null, 2);
     const link = document.createElement("a");
     link.download = draft.id + ".json";
@@ -76,6 +76,7 @@ function DraftEditor({ draft }: { draft: Draft }) {
         <input
           value={expected}
           onChange={(e) => setExpected(e.target.value)}
+          maxLength={128000}
           placeholder="Exact phrase to check, ignoring case"
         />
       </label>

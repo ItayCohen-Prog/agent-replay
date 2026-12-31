@@ -16,7 +16,7 @@ from .mining import mine_session
 from .taxonomy import FailureCategory
 
 MAX_BYTES = 2 * 1024 * 1024
-Text = Annotated[str, StringConstraints(min_length=1, max_length=128_000, strip_whitespace=True)]
+Text = Annotated[str, StringConstraints(min_length=1, max_length=128_000, pattern=r"\S")]
 Identifier = Annotated[str, StringConstraints(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$")]
 
 

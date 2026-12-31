@@ -102,5 +102,5 @@ def test_browser(tmp_path, monkeypatch):
             server.should_exit = True
             server_thread.join(timeout=10)
     saved = load_task(download)
-    assert saved.checks[0].needles == ["Verified"]
+    assert saved.checks[0].needles == [" Verified "]
     assert saved.source_session_id == "codex:fixture-tests"

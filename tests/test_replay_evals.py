@@ -120,3 +120,26 @@ def test_snapshot_uses_committed_blobs_only(tmp_path):
     for name in ("link", ".env.local", "*.py", "../path", "missing"):
         with pytest.raises(ValueError):
             snapshot(tmp_path, "HEAD", [name])
+
+
+def test_preserve_exact_text_in_checks_code_and_prompt(tmp_path):
+    from agent_replay.adapters import Imported
+    from agent_replay.evals import PythonGrader
+    from agent_replay.runner import run_suite
+
+    literal = ContainsGrader(needles=[" ok "])
+    code = PythonGrader(code="\nassert True\n")
+    task = EvalTask(version=1, id="fixture", prompt="  fixed-width prompt\n", checks=[literal, code])
+    save_task(task, tmp_path / "case.json")
+    restored = load_task(tmp_path / "case.json")
+    assert restored.checks[1].code == "\nassert True\n"
+    assert restored.prompt == "  fixed-width prompt\n"
+    assert restored.checks[0].needles == [" ok "]
+    restored.checks.pop()
+    path = tmp_path / "submission.json"
+    path.write_text('{"output":"BROKEN"}')
+    assert run_suite([restored], Imported(path))["summary"]["baseline"]["fail"] == 1
+    path.write_text('{"output":"It is OK now"}')
+    assert run_suite([restored], Imported(path))["summary"]["baseline"]["pass"] == 1
+    with pytest.raises(ValueError):
+        ContainsGrader(needles=[" \n "])

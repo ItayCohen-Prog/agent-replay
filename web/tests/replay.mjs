@@ -32,7 +32,7 @@ try {
   await page.getByLabel("Source", { exact: true }).selectOption("codex");
   await link("Make tests pass").waitFor();
   await button("Create eval").first().click();
-  await page.getByLabel("Required answer text", { exact: false }).fill("Verified");
+  await page.getByLabel("Required answer text", { exact: false }).fill(" Verified ");
   const download = page.waitForEvent("download");
   await button("Download task").click();
   await (await download).saveAs(process.argv[3]);
