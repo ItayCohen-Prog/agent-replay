@@ -95,9 +95,9 @@ class EvalTask:
 
 def extract_task(index: Index, session_id: str) -> EvalTask:
     row = index.session(session_id)
-    if row is None or row["hidden"]:
+    if row is None:
         raise KeyError(session_id)
-    messages = index.messages(session_id)
+    messages = list(index.messages(session_id))
     prompt = next((m["text"] for m in messages if m["kind"] == "user" and (m["text"] or "").strip()), None)
     if not prompt:
         raise ValueError(f"session {session_id} has no user prompt to replay")

@@ -10,9 +10,9 @@ def render_report(report: FailureReport, *, max_sessions: int = 20) -> str:
     lines = [
         "Agent Replay failure report",
         f"Sessions scanned: {report.sessions_scanned}",
-        f"Sessions with failures: {report.sessions_with_failures}",
+        f"Sessions with signals: {report.sessions_with_failures}",
         "",
-        "By category:",
+        "By category (sessions, hits):",
     ]
     if not report.by_category:
         lines.append("  (none)")
@@ -20,7 +20,7 @@ def render_report(report: FailureReport, *, max_sessions: int = 20) -> str:
         ranked = sorted(report.by_category.items(), key=lambda kv: (-kv[1], kv[0]))
         for cat, n in ranked:
             help_ = CATEGORY_HELP.get(FailureCategory(cat), "")
-            lines.append(f"  {cat}: {n}  {help_}".rstrip())
+            lines.append(f"  {cat}: {n}, {report.hit_counts.get(cat, n)}  {help_}".rstrip())
     lines += ["", "Sessions:"]
     if not report.sessions:
         lines.append("  (none)")
@@ -29,7 +29,7 @@ def render_report(report: FailureReport, *, max_sessions: int = 20) -> str:
         lines.append(f"  {sess.session_id}  [{sess.source}]  {sess.title}")
         lines.append(f"    {cats}")
         for hit in sess.hits[:4]:
-            lines.append(f"    - {hit.category.value}: {hit.evidence}")
+            lines.append(f"    - #{hit.seq} {hit.category.value}: {hit.evidence}")
     if len(report.sessions) > max_sessions:
         lines.append(f"  … {len(report.sessions) - max_sessions} more")
     lines.append("")

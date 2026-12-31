@@ -79,3 +79,69 @@ def test_mine_index_counts_by_category(tmp_path):
     assert hit.session_id == "codex:fixture-tests"
     assert "FAILED" in hit.evidence
     assert len(hit.evidence) <= 240
+
+
+def test_labelled_signals_and_confounders(tmp_path):
+    cases = [
+        ("tool_result", "Process exited with code 1", {"tool_error"}),
+        ("tool_result", "exit_code: 0\n42 passed, 0 failed", set()),
+        ("tool_result", "ensure failed payments are retried", set()),
+        ("tool_result", "12 failed, 2 passed", {"test_failure"}),
+        ("tool_result", "Permission denied: file", {"permission_denied"}),
+        ("tool_result", "ENOENT file", {"missing_path"}),
+        ("event", "API error: limit", {"api_error"}),
+        ("event", "Turn aborted", {"turn_aborted"}),
+        ("event", "Turn ended (success)", set()),
+        ("event", "Conversation compacted", {"context_pressure"}),
+        ("user", "That's wrong, try again", {"user_correction"}),
+        ("output", "The email displays AssertionError", set()),
+    ]
+    sessions = [
+        {
+            "id": f"fixture-{i}",
+            "source": "t3",
+            "messages": [
+                ("user", "Fix the incorrect failed test"),
+                (kind, text),
+                {"kind": "output", "text": "done", "final": True},
+            ],
+        }
+        for i, (kind, text, _) in enumerate(cases)
+    ]
+    idx = Index.open(write_index(tmp_path / "index.db", sessions))
+    for i, (_, text, labels) in enumerate(cases):
+        assert {h.category.value for h in mine_session(idx, f"fixture-{i}")} == labels, text
+
+
+def test_count_distinct_affected_sessions_and_invalidate(tmp_path):
+    import sqlite3
+    from agent_replay.mining import SignalCache
+
+    db = write_index(
+        tmp_path / "index.db",
+        [
+            {"id": f"fixture-{i}", "source": "cursor", "messages": [("tool_result", "exit code 2")] * 2}
+            for i in range(1000)
+        ],
+    )
+    cache = SignalCache()
+    idx = Index.open(db)
+    report = mine_index(idx, source="cursor", cache=cache)
+    assert report.by_category == {"tool_error": 1000}
+    assert report.hit_counts == {"tool_error": 2000}
+    assert not mine_index(idx, source="gemini").sessions
+    assert len(mine_index(idx, limit=4, cache=cache).sessions) == 4
+    idx.close()
+    with sqlite3.connect(db) as conn:
+        conn.execute("UPDATE messages SET inherited=1 WHERE session_id='fixture-0'")
+        conn.execute("UPDATE sessions SET content_version=2 WHERE id='fixture-0'")
+    assert mine_index(Index.open(db), cache=cache).by_category == {"tool_error": 999}
+
+
+def test_correction_points_to_previous_prompt(tmp_path):
+    hit = next(
+        h
+        for h in mine_session(_index(tmp_path), "claude:fixture-tool-error")
+        if h.category == FailureCategory.USER_CORRECTION
+    )
+    assert hit.prompt_seq == 0 and hit.seq == 4

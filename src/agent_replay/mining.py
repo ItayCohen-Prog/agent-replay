@@ -1,50 +1,47 @@
-"""Heuristic failure mining over indexed sessions.
-
-This is intentionally cheap and local: regular expressions over message kinds
-the Session Viewer parsers already emit. Later milestones can add a model
-classifier; the report shape stays the same.
-"""
+"""Observable signals in indexed events. A hit is not a verdict on task success."""
 
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from collections import Counter, OrderedDict
+from dataclasses import asdict, dataclass, field
 
-from .index import Index
-from .taxonomy import FailureCategory
+from .index import Index, excerpt
+from .taxonomy import FailureCategory as Category
 
-EVIDENCE_LIMIT = 240
-
-_API_ERROR = re.compile(r"\bAPI error\b|\brate limited\b|\bstatus(?: code)? 5\d\d\b", re.I)
-_ABORTED = re.compile(
-    r"Turn aborted|Request interrupted|Turn ended \((?!success)|interrupted\)",
+_API = re.compile(
+    r"\bAPI error\b|\brate limit(?:ed| exceeded)|\bstatus(?: code)? [45]\d\d\b|^error:", re.I
+)
+_ABORT = re.compile(
+    r"Turn aborted|Request interrupted|Turn ended \((?:failed|error|cancel|interrupted)", re.I
+)
+_CORRECTION = re.compile(
+    r"that's wrong|that is wrong|not what I asked|try again|incorrect|doesn't work|does not work|"
+    r"still failing|you missed|wrong[,.]|undo that",
     re.I,
 )
-_COMPACTED = re.compile(r"Conversation compacted", re.I)
-_TEST_FAIL = re.compile(
-    r"\bFAILED\b|\bAssertionError\b|=== \d+ failed|npm ERR!|ERROR:.*test",
-    re.I,
+_TEST = re.compile(
+    r"\bAssertionError\b|\b[1-9]\d* (?:tests? )?failed\b|^FAILED\s+\S+::|^FAIL\s+\S+\.(?:test|spec)\."
+    r"|^FAILED \((?:failures|errors)=[1-9]|^--- FAIL:|^test result: FAILED",
+    re.I | re.M,
 )
 _PERMISSION = re.compile(r"permission denied|operation not permitted|EACCES|not authorized", re.I)
-_MISSING = re.compile(
-    r"does not exist|no such file|ENOENT|file not found|cannot find|not found:",
-    re.I,
-)
-_TOOLISH = re.compile(r"\berror\b|\bfailed\b|\bexception\b|\btraceback\b", re.I)
-_CORRECTION = re.compile(
-    r"that's wrong|that is wrong|not what I asked|try again|incorrect|"
-    r"doesn't work|does not work|still failing|you missed|wrong[,.]|undo that",
-    re.I,
+_MISSING = re.compile(r"does not exist|no such file|ENOENT|file not found|cannot find|not found:", re.I)
+_TOOL = re.compile(
+    r"^(?:error:|traceback \(most recent call last\)|npm (?:ERR!|error)\b|command failed)"
+    r"|\b(?:exited with (?:status|code)|exit[_ ]code|exit status)[\"':= ]+-?[1-9]\d*\b",
+    re.I | re.M,
 )
 
 
 @dataclass(frozen=True)
 class FailureHit:
     session_id: str
-    category: FailureCategory
+    category: Category
     evidence: str
-    seq: int | None = None
-    kind: str | None = None
+    seq: int
+    kind: str
+    prompt_seq: int | None
 
 
 @dataclass
@@ -53,6 +50,8 @@ class SessionFailures:
     title: str
     source: str
     hits: list[FailureHit] = field(default_factory=list)
+    project: str = ""
+    model: str = ""
 
 
 @dataclass
@@ -61,100 +60,149 @@ class FailureReport:
     sessions_with_failures: int
     by_category: dict[str, int]
     sessions: list[SessionFailures]
+    hit_counts: dict[str, int] = field(default_factory=dict)
+
+    def summary(self) -> dict:
+        return dict(
+            sessions_scanned=self.sessions_scanned,
+            sessions_with_failures=self.sessions_with_failures,
+            by_category=self.by_category,
+            hit_counts=self.hit_counts,
+        )
+
+    def page(self, limit: int, offset: int = 0) -> dict:
+        items = []
+        for session in self.sessions[offset : offset + limit]:
+            items.append(
+                dict(
+                    session_id=session.session_id,
+                    title=session.title,
+                    source=session.source,
+                    model=session.model,
+                    project=session.project,
+                    hits=[asdict(h) for h in session.hits[:12]],
+                    hit_count=len(session.hits),
+                )
+            )
+        return {**self.summary(), "sessions": items}
 
 
-def _clip(text: str) -> str:
-    text = " ".join((text or "").split())
-    if len(text) <= EVIDENCE_LIMIT:
-        return text
-    return text[: EVIDENCE_LIMIT - 1] + "…"
-
-
-def _add(hits: list[FailureHit], session_id: str, category: FailureCategory, text: str,
-         seq: int | None, kind: str | None) -> None:
-    hits.append(FailureHit(session_id, category, _clip(text), seq, kind))
-
-
-def mine_session(index: Index, session_id: str) -> list[FailureHit]:
-    row = index.session(session_id)
-    if row is None:
-        raise KeyError(session_id)
-    messages = index.messages(session_id)
-    hits: list[FailureHit] = []
-    seen_user = False
-    last_user_seq: int | None = None
-    saw_final_after_user = False
-
-    for m in messages:
-        kind = m["kind"]
-        text = m["text"] or ""
-        seq = m["seq"]
-        tool = m["tool"]
-
+def _scan(index: Index, session_id: str) -> list[FailureHit]:
+    hits = []
+    prompt = None
+    answered = False
+    for row in index.messages(session_id):
+        kind, text, seq = row["kind"], row["text"] or "", row["seq"]
+        categories = []
         if kind == "user":
-            if seen_user and _CORRECTION.search(text):
-                _add(hits, session_id, FailureCategory.USER_CORRECTION, text, seq, kind)
-            seen_user = True
-            last_user_seq = seq
-            saw_final_after_user = False
-            continue
-
-        if kind == "event":
-            if _API_ERROR.search(text) or text.lower().startswith("error:"):
-                _add(hits, session_id, FailureCategory.API_ERROR, text, seq, kind)
-            if _ABORTED.search(text):
-                _add(hits, session_id, FailureCategory.TURN_ABORTED, text, seq, kind)
-            if _COMPACTED.search(text):
-                _add(hits, session_id, FailureCategory.CONTEXT_PRESSURE, text, seq, kind)
-            continue
-
-        if kind == "tool_result":
-            if tool == "error" or _TOOLISH.search(text):
-                _add(hits, session_id, FailureCategory.TOOL_ERROR, text, seq, kind)
-            if _TEST_FAIL.search(text):
-                _add(hits, session_id, FailureCategory.TEST_FAILURE, text, seq, kind)
+            # A correction is evidence about the preceding attempt.
+            if prompt is not None and _CORRECTION.search(text):
+                hits.append(
+                    FailureHit(session_id, Category.USER_CORRECTION, excerpt(text), seq, kind, prompt)
+                )
+            prompt, answered = seq, False
+        elif kind == "output" and row["final"]:
+            answered = True
+        elif kind == "event":
+            if _API.search(text):
+                categories.append(Category.API_ERROR)
+            if _ABORT.search(text):
+                categories.append(Category.TURN_ABORTED)
+            if "conversation compacted" in text.lower():
+                categories.append(Category.CONTEXT_PRESSURE)
+        elif kind == "tool_result":
+            if _TEST.search(text):
+                categories.append(Category.TEST_FAILURE)
             if _PERMISSION.search(text):
-                _add(hits, session_id, FailureCategory.PERMISSION_DENIED, text, seq, kind)
+                categories.append(Category.PERMISSION_DENIED)
             if _MISSING.search(text):
-                _add(hits, session_id, FailureCategory.MISSING_PATH, text, seq, kind)
-            continue
-
-        if kind == "output" and m["final"]:
-            saw_final_after_user = True
-
-    if seen_user and last_user_seq is not None and not saw_final_after_user:
-        _add(
-            hits,
-            session_id,
-            FailureCategory.INCOMPLETE,
-            "session ended without a final answer after the last user prompt",
-            last_user_seq,
-            "user",
+                categories.append(Category.MISSING_PATH)
+            if row["tool"] == "error" or _TOOL.search(text):
+                categories.append(Category.TOOL_ERROR)
+        if categories:
+            evidence = excerpt(text) or "Tool reported an error"
+            hits.extend(FailureHit(session_id, cat, evidence, seq, kind, prompt) for cat in categories)
+    if prompt is not None and not answered:
+        hits.append(
+            FailureHit(
+                session_id,
+                Category.INCOMPLETE,
+                "No final answer after the last prompt",
+                prompt,
+                "user",
+                prompt,
+            )
         )
     return hits
 
 
-def mine_index(index: Index) -> FailureReport:
-    sessions: list[SessionFailures] = []
-    by_category: dict[str, int] = {c.value: 0 for c in FailureCategory}
-    scanned = 0
-    with_failures = 0
-    for row in index.visible_sessions():
-        scanned += 1
-        hits = mine_session(index, row["id"])
-        if not hits:
-            continue
-        with_failures += 1
-        for h in hits:
-            by_category[h.category.value] = by_category.get(h.category.value, 0) + 1
-        sessions.append(SessionFailures(
-            session_id=row["id"],
-            title=row["title"] or "(untitled)",
-            source=row["source"],
-            hits=hits,
-        ))
-    # Drop zero counts so the report stays short; callers that want the full
-    # taxonomy can fill from FailureCategory.
-    by_category = {k: v for k, v in by_category.items() if v}
-    sessions.sort(key=lambda s: (-len(s.hits), s.session_id))
-    return FailureReport(scanned, with_failures, by_category, sessions)
+def mine_session(index: Index, session_id: str) -> list[FailureHit]:
+    if index.session(session_id) is None:
+        raise KeyError(session_id)
+    return _scan(index, session_id)
+
+
+class SignalCache:
+    """A bounded cache for long-lived clients. No index handles or transcript files."""
+
+    def __init__(self):
+        from threading import Lock
+
+        self.lock = Lock()
+        self.entries = OrderedDict()
+
+    def hits(self, index, row):
+        stat = index.path.stat()
+        key = (
+            stat.st_dev,
+            stat.st_ino,
+            row["id"],
+            row["content_version"],
+            row["updated_at"],
+            row["n_messages"],
+        )
+        with self.lock:
+            if key in self.entries:
+                self.entries.move_to_end(key)
+                return self.entries[key]
+        hits = _scan(index, row["id"])
+        if len(hits) <= 100:
+            with self.lock:
+                self.entries[key] = hits
+                if len(self.entries) > 2048:
+                    self.entries.popitem(last=False)
+        return hits
+
+
+def mine_index(
+    index: Index,
+    *,
+    source=None,
+    project=None,
+    category=None,
+    limit=None,
+    cache: SignalCache | None = None,
+) -> FailureReport:
+    rows = index.visible_sessions(source, project, limit)
+    sessions = []
+    affected, totals = Counter(), Counter()
+    for row in rows:
+        hits = cache.hits(index, row) if cache else _scan(index, row["id"])
+        if category:
+            hits = [h for h in hits if h.category == category]
+        if hits:
+            counts = Counter(h.category.value for h in hits)
+            affected.update(counts.keys())
+            totals.update(counts)
+            sessions.append(
+                SessionFailures(
+                    row["id"],
+                    excerpt(row["title"]) or "(untitled)",
+                    row["source"],
+                    hits,
+                    excerpt(row["project"]),
+                    excerpt(row["model"]),
+                )
+            )
+    sessions.sort(key=lambda s: -len(s.hits))
+    return FailureReport(len(rows), len(sessions), dict(affected.most_common()), sessions, dict(totals))
