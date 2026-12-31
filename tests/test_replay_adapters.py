@@ -8,7 +8,9 @@ from agent_replay.sandbox import ExecutionError
 
 
 def test_explicit_endpoint(monkeypatch):
-    original = httpx.AsyncClient
+    from agent_replay.provider import request
+
+    original = httpx.Client
 
     def handler(request):
         assert (
@@ -31,7 +33,12 @@ def test_explicit_endpoint(monkeypatch):
         assert kwargs["trust_env"] is False and kwargs["follow_redirects"] is False
         return original(transport=httpx.MockTransport(handler), **kwargs)
 
-    monkeypatch.setattr(httpx, "AsyncClient", client)
+    monkeypatch.setattr(httpx, "Client", client)
+
+    def exchange(self, headers, body):
+        return request(self.endpoint, headers, body, 2048).removeprefix(b"ok\n")
+
+    monkeypatch.setattr(Chat, "_request", exchange)
     monkeypatch.setenv("AGENT_REPLAY_API_KEY", "test")
     for rates, cost in [(None, None), ((2, 3), 0.00004)]:
         adapter = Chat("http://localhost:1234/v1/chat/completions", "fixture", 10, rates)
@@ -81,3 +88,29 @@ def test_deadline_includes_slow_headers():
             stop.set()
             http.shutdown()
             thread.join()
+
+
+def test_deadline_terminates_blocked_resolver(tmp_path, monkeypatch):
+    from time import monotonic
+
+    from agent_replay import adapters
+
+    marker = tmp_path / "resolver-called"
+    worker = tmp_path / "slow_dns.py"
+    worker.write_text(
+        f"""
+import socket, time
+from pathlib import Path
+def blocked(*args,**kwargs):
+    Path({str(marker)!r}).touch()
+    time.sleep(8)
+    raise socket.gaierror
+socket.getaddrinfo = blocked
+"""
+        + adapters._PROVIDER.read_text()
+    )
+    monkeypatch.setattr(adapters, "_PROVIDER", worker)
+    start = monotonic()
+    with pytest.raises(TimeoutError, match="provider timed out"):
+        Chat("http://localhost:48888", "fixture", 1).solve("go", {})
+    assert marker.exists() and monotonic() - start < 2.5

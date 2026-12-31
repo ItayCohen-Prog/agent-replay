@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import json
 import os
+import subprocess
+import sys
 from pathlib import Path
 from typing import Protocol
 
@@ -14,6 +15,8 @@ from pydantic import ValidationError
 
 from .evals import MAX_BYTES, Submission, read_bytes
 from .sandbox import ExecutionError, Sandbox
+
+_PROVIDER = Path(__file__).with_name("provider.py")
 
 
 class InvalidAnswer(Submission):
@@ -94,19 +97,30 @@ class Chat:
             json.dumps([endpoint, model, _SYSTEM, rates]).encode()
         ).hexdigest()
 
-    async def _request(self, headers, body):
-        # HTTPX read timeouts reset on each incoming chunk, even mid-header.
-        raw = bytearray()
-        async with (
-            asyncio.timeout(self.timeout),
-            httpx.AsyncClient(timeout=self.timeout, trust_env=False, follow_redirects=False) as client,
-            client.stream("POST", self.endpoint, headers=headers, json=body) as response,
-        ):
-            response.raise_for_status()
-            async for chunk in response.aiter_bytes():
-                if len(raw) + len(chunk) > MAX_BYTES:
-                    raise ExecutionError("provider response exceeded 2 MiB")
-                raw.extend(chunk)
+    def _request(self, headers, body):
+        # Resolver calls can block in native code even after async cancellation.
+        # Pipe the prompt and credentials privately and reap the process on timeout.
+        payload = dict(endpoint=self.endpoint, headers=headers, body=body, limit=MAX_BYTES)
+        try:
+            proc = subprocess.run(
+                [sys.executable, "-I", str(_PROVIDER)],
+                input=json.dumps(payload).encode(),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                timeout=self.timeout,
+                env={},
+            )
+        except subprocess.TimeoutExpired:
+            raise TimeoutError("provider timed out") from None
+        if proc.returncode:
+            raise ExecutionError("provider connection or transport error")
+        status, _, raw = proc.stdout.partition(b"\n")
+        if status == b"oversized":
+            raise ExecutionError("provider response exceeded 2 MiB")
+        if status.isdigit():
+            raise ExecutionError(f"provider returned HTTP {int(status)}")
+        if status != b"ok":
+            raise ExecutionError("invalid provider transport response")
         return raw
 
     def solve(self, prompt, files):
@@ -125,7 +139,7 @@ class Chat:
             "response_format": {"type": "json_object"},
         }
         try:
-            raw = asyncio.run(self._request(headers, body))
+            raw = self._request(headers, body)
             result = json.loads(raw)
             message = result["choices"][0]["message"]
             if not isinstance(message, dict):
@@ -147,12 +161,7 @@ class Chat:
                 input_tokens=usage["prompt_tokens"] if counters else None,
                 output_tokens=usage["completion_tokens"] if counters else None,
             )
-        except (TimeoutError, httpx.TimeoutException):
-            raise TimeoutError("provider timed out") from None
-        except httpx.HTTPStatusError as e:
-            raise ExecutionError(f"provider returned HTTP {e.response.status_code}") from None
         except (
-            httpx.HTTPError,
             ValueError,
             TypeError,
             IndexError,
