@@ -18,6 +18,8 @@ dependencies = [
     "scikit-learn>=1.5",
     "umap-learn>=0.5.7",
     "brotli>=1.2.0",
+    "mcp>=1.26,<2",
+    "pydantic>=2.10,<3",
 ]
 
 [project.urls]
@@ -35,8 +37,15 @@ build-backend = "hatchling.build"
 packages = ["src/session_viewer", "src/agent_replay"]
 
 [dependency-groups]
-dev = ["pytest>=8"]
+dev = [
+    "pytest>=8",
+    "ruff>=0.17.8",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src", "tests"]
+
+[tool.ruff]
+line-length = 105
+include = ["src/agent_replay/**/*.py", "tests/*replay*.py", "examples/replay/**/*.py"]
