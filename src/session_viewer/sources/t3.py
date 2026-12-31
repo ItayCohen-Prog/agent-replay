@@ -103,7 +103,7 @@ def _j(text):
 class T3Source(Source):
     name = SRC
     label = "T3 Code"
-    parser_version = 8
+    parser_version = 9
     incremental = False
 
     def watch_paths(self):
@@ -518,10 +518,12 @@ class T3Source(Source):
         elif typ == "command_execution":
             job.message(sid, Msg("tool_call", ip.get("input") or "", nid, tool="shell", **mk, **base))
             out = ip.get("output")
-            if out:
+            code = ip.get("exitCode")
+            failed = code not in (None, 0, "0", "")
+            if out or failed:
                 text = out if isinstance(out, str) else to_text(out)
-                if ip.get("exitCode") not in (None, 0):
-                    text = f"[exit {ip.get('exitCode')}]\n{text}"
+                if failed:
+                    text = f"[exit {code}]" + (f"\n{text}" if text else "")
                 job.message(sid, Msg("tool_result", text, f"{nid}:out", author_kind="tool", tool="shell", **base))
         elif typ == "dynamic_tool":
             name = ip.get("toolName") or "tool"

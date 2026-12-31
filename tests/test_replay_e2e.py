@@ -427,3 +427,30 @@ def test_turn_provenance_does_not_follow_later_model_switches(env):
         assert hit.prompt_seq == 0 and hit.model == "model-A"
         assert extract_task(idx, sid, seq=0).model == "model-A"
         assert extract_task(idx, sid, seq=2).model == "model-B"
+
+
+def test_silent_nonzero_exits_survive_t3_import(env):
+    conn, archive, tmp = env
+    rel = "t3/threads/fixture-silent.jsonl"
+    items = [
+        ("user_message", {"text": "Verify readiness."}),
+        ("command_execution", {"input": "test -f build/ready", "output": "", "exitCode": 1}),
+        ("command_execution", {"input": "retry", "exitCode": 2}),
+        ("command_execution", {"input": "true", "output": "", "exitCode": 0}),
+        ("assistant_message", {"text": "Done."}),
+    ]
+    write_jsonl(
+        archive.path(rel),
+        [
+            {"rec": "thread", "thread_id": "fixture-silent"},
+            *[
+                {"rec": "item", "id": f"item-{i}", "ordinal": i, "type": typ, "p": p}
+                for i, (typ, p) in enumerate(items)
+            ],
+        ],
+    )
+    index_paths(conn, archive, [T3Source()], [rel])
+    with closing(Index.open(tmp / "index.db")) as idx:
+        report = mine_index(idx)
+        assert report.hit_counts == {"tool_error": 2}
+        assert [h.evidence for h in report.sessions[0].hits] == ["[exit 1]", "[exit 2]"]
