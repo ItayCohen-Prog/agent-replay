@@ -6,7 +6,7 @@ import re
 from collections import Counter, OrderedDict
 from dataclasses import asdict, dataclass, field, replace
 
-from .index import Index, excerpt
+from .index import Index, diagnostic_text, excerpt
 from .taxonomy import FailureCategory as Category
 
 _API = re.compile(
@@ -175,6 +175,8 @@ def _scan(index: Index, row) -> list[FailureHit]:
     for row in index.messages(session_id):
         kind, text, seq = row["kind"], row["text"] or "", row["seq"]
         categories = []
+        if kind == "tool_result":
+            text = diagnostic_text(text, row["tool"])
         lower = text.lower()
         if kind in ("user", "agent"):
             # A correction is evidence about the preceding attempt.

@@ -1634,3 +1634,99 @@ def test_t3_recovers_unique_run_intervals_without_guessing_on_overlap(env, proje
         assert report.sessions[0].session_id == "t3:span-False"
         assert extract_task(idx, "t3:span-False", seq=0).model == "A"
         assert idx.turn_model("t3:span-True", 0) is None
+
+
+@pytest.mark.parametrize("serialized", [False, True])
+def test_multiline_diagnostics_survive_encoding_before_mining_and_masking(env, serialized):
+    from session_viewer.sources.cursor import CursorSource, _compact_bubble
+
+    conn, archive, tmp = env
+    tid = "aaaa0000-0000-7000-8000-000000000009"
+    codex = f"codex/sessions/2026/10/01/rollout-2026-10-01T10-00-00-{tid}.jsonl"
+    cursor = "cursor/ide/diagnostic.jsonl"
+    t3 = "t3/threads/diagnostic.jsonl"
+    diagnostic = "go test ./...\n--- FAIL: TestFloor (0.00s)\n    floor_test.go:42: got -5, want 0\nFAIL\nexit status 1\nAPI_KEY=fixture-private"
+
+    def encode(value):
+        return json.dumps(value) if serialized else value
+
+    output = encode({"output": diagnostic, "metadata": {"exit_code": 1, "duration_seconds": 0.3}})
+    write_jsonl(
+        archive.path(codex),
+        [
+            {"type": "session_meta", "payload": {"id": tid}},
+            {
+                "type": "response_item",
+                "payload": {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "Fix floor"}],
+                },
+            },
+            {
+                "type": "response_item",
+                "payload": {"type": "function_call_output", "call_id": "c", "output": output},
+            },
+            {
+                "type": "response_item",
+                "payload": {
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{"type": "output_text", "text": "Done"}],
+                },
+            },
+        ],
+    )
+    write_jsonl(
+        archive.path(cursor),
+        [
+            {"rec": "composer", "id": "diagnostic"},
+            _compact_bubble({"type": 1, "bubbleId": "u", "text": "Fix floor"}),
+            _compact_bubble(
+                {
+                    "type": 2,
+                    "bubbleId": "t",
+                    "toolFormerData": {
+                        "name": "Shell",
+                        "result": encode({"status": "failed", "value": {"stdout": diagnostic}}),
+                    },
+                }
+            ),
+            _compact_bubble({"type": 2, "bubbleId": "a", "text": "Done"}),
+        ],
+    )
+    write_jsonl(
+        archive.path(t3),
+        [
+            {"rec": "thread", "thread_id": "diagnostic"},
+            {"rec": "item", "id": "u", "ordinal": 1, "type": "user_message", "p": {"text": "Fix floor"}},
+            {
+                "rec": "item",
+                "id": "t",
+                "ordinal": 2,
+                "type": "dynamic_tool",
+                "p": {
+                    "toolName": "mcp__tests",
+                    "output": encode({"isError": True, "content": diagnostic}),
+                },
+            },
+            {"rec": "item", "id": "a", "ordinal": 3, "type": "assistant_message", "p": {"text": "Done"}},
+        ],
+    )
+    index_paths(conn, archive, [CodexSource(), CursorSource(), T3Source()], [codex, cursor, t3])
+    with closing(Index.open(tmp / "index.db")) as idx:
+        report = mine_index(idx)
+        assert report.hit_counts == {"test_failure": 3, "tool_error": 3}
+        for session in report.sessions:
+            task = extract_task(idx, session.session_id, seq=session.hits[0].seq)
+            assert "test_failure" in task.categories
+            for hit in session.hits:
+                assert "TestFloor" in hit.evidence and "fixture-private" not in hit.evidence
+        if serialized:
+            assert (
+                output
+                in idx.conn.execute(
+                    "SELECT text FROM messages WHERE kind='tool_result' AND session_id=?",
+                    ("codex:" + tid,),
+                ).fetchone()[0]
+            )

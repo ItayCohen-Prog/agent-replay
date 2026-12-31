@@ -7,9 +7,12 @@ import re
 import sqlite3
 from pathlib import Path
 
+import orjson
+
 from session_viewer.config import load_config
 from session_viewer.db import connect_reader
 from session_viewer.labeler import redact
+from session_viewer.model import to_text
 
 
 class IndexMissing(FileNotFoundError):
@@ -22,6 +25,39 @@ def default_db_path() -> Path:
     if directory := os.environ.get("SESSION_VIEWER_DATA_DIR"):
         return Path(directory) / "index.db"
     return load_config().db_path
+
+
+_FAILURE_PREFIX = re.compile(r"^(?:\[(?:exit -?[1-9]\d*|failed|error|cancelled|canceled)\]\s*)+", re.I)
+
+
+def diagnostic_text(text: str, tool: str | None) -> str:
+    """Recover line boundaries for mining, without changing the indexed transcript.
+
+    Only inspect a payload after the importer marks a failure. Successful stdout
+    can itself be JSON describing another program's results.
+    """
+    prefix = _FAILURE_PREFIX.match(text)
+    if not prefix and tool != "error":
+        return text
+    payload = text[prefix.end() :] if prefix else text.lstrip()
+    if not payload.startswith(("{", "[")):
+        return text
+    try:
+        data = orjson.loads(payload)
+    except orjson.JSONDecodeError:
+        return text
+    if isinstance(data, dict):
+        data = data.get("value", data)
+    if isinstance(data, dict):
+        lines = [
+            to_text(data.get(k)) for k in ("content", "output", "text", "stdout", "stderr", "error")
+        ]
+        body = "\n".join(filter(None, lines))
+    else:
+        body = to_text(data)
+    if not body:
+        return text
+    return (prefix.group().rstrip() + "\n" if prefix else "") + body
 
 
 def mask(text: str | None) -> str:
@@ -107,10 +143,13 @@ class Index:
 
     def masked_message(self, session_id: str, seq: int, kind: str) -> str:
         row = self.conn.execute(
-            "SELECT text FROM messages WHERE session_id=? AND seq=? AND kind=? AND inherited=0",
+            "SELECT text,tool FROM messages WHERE session_id=? AND seq=? AND kind=? AND inherited=0",
             (session_id, seq, kind),
         ).fetchone()
-        return mask(row["text"]) if row else ""
+        if not row:
+            return ""
+        text = row["text"] or ""
+        return mask(diagnostic_text(text, row["tool"]) if kind == "tool_result" else text)
 
     def search_sessions(self, query: str, limit: int = 10) -> list[dict]:
         """Return metadata only. FTS snippets can split a credential before masking."""
