@@ -9,8 +9,8 @@ from agent_replay.evals import (
     EvalTask,
     Submission,
     extract_task,
-    load_task,
     load_suite,
+    load_task,
     save_task,
     snapshot,
 )

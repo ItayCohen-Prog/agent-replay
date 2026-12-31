@@ -1,137 +1,233 @@
-"""Command line: ``agent-replay <command>``."""
+"""Command line entry point for the local replay workflow."""
 
 from __future__ import annotations
 
 import argparse
 import json
+import math
+import sqlite3
+import subprocess
 import sys
+from contextlib import closing
 from pathlib import Path
 
-from .evals import extract_task, save_task
-from .index import Index, IndexMissing
+from .adapters import Chat, Imported, Script
+from .evals import (
+    ContainsGrader,
+    PythonGrader,
+    extract_task,
+    load_suite,
+    read_bytes,
+    save_task,
+    snapshot,
+)
+from .history import history, record
+from .index import Index
 from .mining import mine_index
 from .report import render_report
-from .runner import list_adapters
-from .suggestions import suggest_config
+from .runner import render_run, run_suite
+from .sandbox import DEFAULT_IMAGE, ExecutionError, Sandbox
+from .suggestions import TARGETS, suggest_config
+from .taxonomy import FailureCategory as Category
 
 
-def _open_index() -> Index:
-    return Index.open()
+def positive(value):
+    n = int(value)
+    if n < 1:
+        raise argparse.ArgumentTypeError("expected a positive integer")
+    return n
 
 
-def cmd_report(args) -> int:
-    try:
-        idx = _open_index()
-    except IndexMissing as exc:
-        print(str(exc), file=sys.stderr)
-        return 1
-    try:
-        report = mine_index(idx)
-    finally:
-        idx.close()
-    if args.json:
-        payload = {
-            "sessions_scanned": report.sessions_scanned,
-            "sessions_with_failures": report.sessions_with_failures,
-            "by_category": report.by_category,
-            "sessions": [
-                {
-                    "session_id": s.session_id,
-                    "title": s.title,
-                    "source": s.source,
-                    "hits": [
-                        {"category": h.category.value, "evidence": h.evidence, "seq": h.seq}
-                        for h in s.hits
-                    ],
-                }
-                for s in report.sessions
-            ],
-        }
-        print(json.dumps(payload, indent=2))
+def output(value):
+    print(json.dumps(value, indent=2, ensure_ascii=False))
+
+
+def inspect_archive(args):
+    with closing(Index.open()) as idx:
+        report = mine_index(
+            idx, source=args.source, project=args.project, category=args.category, limit=args.recent
+        )
+    if args.cmd == "suggest":
+        print(suggest_config(report, args.target, repo=args.repo, minimum=args.minimum), end="")
+    elif args.json:
+        output(report.page(args.limit))
     else:
-        print(render_report(report), end="")
-    return 0
+        print(render_report(report, max_sessions=args.limit), end="")
 
 
-def cmd_suggest(args) -> int:
-    try:
-        idx = _open_index()
-    except IndexMissing as exc:
-        print(str(exc), file=sys.stderr)
-        return 1
-    try:
-        report = mine_index(idx)
-    finally:
-        idx.close()
-    print(suggest_config(report, target=args.target), end="")
-    return 0
-
-
-def cmd_extract(args) -> int:
-    try:
-        idx = _open_index()
-    except IndexMissing as exc:
-        print(str(exc), file=sys.stderr)
-        return 1
-    try:
-        task = extract_task(idx, args.session_id)
-    except KeyError:
-        print(f"session not found: {args.session_id}", file=sys.stderr)
-        return 1
-    except ValueError as exc:
-        print(str(exc), file=sys.stderr)
-        return 1
-    finally:
-        idx.close()
+def extract(args):
+    fields = snapshot(args.repo, args.rev, args.file) if args.file else {}
+    checks = []
+    if args.expect:
+        checks.append(ContainsGrader(needles=args.expect))
+    for path in args.check:
+        checks.append(PythonGrader(code=read_bytes(path).decode()))
+    with closing(Index.open()) as idx:
+        task = extract_task(idx, args.session_id, seq=args.seq, checks=checks, **fields)
     if args.output:
-        save_task(task, Path(args.output))
+        save_task(task, args.output)
         print(args.output)
     else:
-        print(json.dumps(task.model_dump(mode="json"), indent=2))
-    return 0
+        print(task.model_dump_json(indent=2))
 
 
-def cmd_adapters(args) -> int:
-    for name in list_adapters():
-        print(f"{name}\tstub")
-    return 0
+def run(args):
+    tasks = load_suite(args.suite)
+    executable = args.agent or any(isinstance(c, PythonGrader) for t in tasks for c in t.checks)
+    if not 1 <= args.timeout <= 600:
+        raise ValueError("timeout must be between 1 and 600 seconds")
+    if args.endpoint:
+        if not args.model or not args.allow_send:
+            raise ValueError("--endpoint needs --model and --allow-send to transmit prompts and files")
+        if args.rates and any(not math.isfinite(n) or n < 0 for n in args.rates):
+            raise ValueError("rates must be finite nonnegative USD per million tokens")
+    elif args.model or args.rates or args.allow_send:
+        raise ValueError("model, rates and --allow-send require --endpoint")
+    sandbox = Sandbox(args.engine, args.image, args.timeout) if executable else None
+    if args.agent:
+        adapter = Script(args.agent, sandbox)
+    elif args.endpoint:
+        adapter = Chat(args.endpoint, args.model, args.timeout, args.rates)
+    else:
+        adapter = Imported(args.submission)
+    result = run_suite(
+        tasks,
+        adapter,
+        sandbox=sandbox,
+        repeat=args.repeat,
+        rule=Category(args.compare_rule) if args.compare_rule else None,
+        target=args.target,
+    )
+    if not args.no_save:
+        record(result)
+    if args.json:
+        output(result)
+    else:
+        print(render_run(result))
+    if any(t["status"] in {"error", "timeout"} for t in result["trials"]):
+        return 2
+    # A paired experiment can legitimately start with a failing baseline.
+    return int(
+        any(
+            t["status"] == "fail" and (not args.compare_rule or t["variant"] == "proposed")
+            for t in result["trials"]
+        )
+    )
 
 
-def cmd_mcp(args) -> int:
+def runs(args):
+    results = history(args.limit, run_id=args.id)
+    if args.id and not results:
+        raise ValueError("run not found")
+    if args.json:
+        output(results)
+    else:
+        print("\n".join(render_run(r) for r in results) or "No saved runs yet.")
+
+
+def mcp(args):
     from .mcp_server import serve_stdio
 
     serve_stdio()
-    return 0
+
+
+def parser():
+    ap = argparse.ArgumentParser(
+        prog="agent-replay", description="Find failure signals and run reviewed regression tasks."
+    )
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    categories = [c.value for c in Category]
+    for name, handler, help_text in [
+        ("report", inspect_archive, "rank signals by affected sessions"),
+        ("suggest", inspect_archive, "preview evidence-linked instructions"),
+        ("extract", extract, "turn a session into a private task draft"),
+        ("run", run, "score a task or a directory of tasks"),
+        ("runs", runs, "inspect saved run summaries or one run"),
+        ("mcp", mcp, "serve local tools over stdio"),
+    ]:
+        p = sub.add_parser(name, help=help_text)
+        p.set_defaults(func=handler)
+        if name in {"run", "report", "runs"}:
+            p.add_argument("--json", action="store_true")
+        if name in {"report", "runs"}:
+            p.add_argument("--limit", type=positive, default=20, help="maximum results to display")
+        if name in {"report", "suggest"}:
+            p.add_argument("--source")
+            p.add_argument("--project", help="exact indexed project")
+            p.add_argument("--category", choices=categories)
+            p.add_argument("--recent", type=positive, help="scan only N most recently updated sessions")
+        if name in {"extract", "suggest"}:
+            p.add_argument("--repo", type=Path, default=Path.cwd() if name == "extract" else None)
+        if name == "run":
+            p.add_argument("--engine", choices=["docker", "podman"])
+            p.add_argument(
+                "--image", default=DEFAULT_IMAGE, help="trusted local image containing python3"
+            )
+            p.add_argument(
+                "--timeout", type=positive, default=30, help="seconds per solver or check (max 600)"
+            )
+        if name == "suggest":
+            p.add_argument("--target", choices=[*TARGETS, "agents", "all"], default="all")
+            p.add_argument(
+                "--minimum", type=positive, default=1, help="minimum distinct affected sessions"
+            )
+        elif name == "extract":
+            p.add_argument("session_id")
+            p.add_argument("--seq", type=int, help="prompt or signal sequence number")
+            p.add_argument("-o", "--output", type=Path)
+            p.add_argument("--rev", default="HEAD")
+            p.add_argument(
+                "--file", action="append", default=[], help="include this committed text file"
+            )
+            p.add_argument("--expect", action="append", default=[], help="required output substring")
+            p.add_argument(
+                "--check",
+                type=Path,
+                action="append",
+                default=[],
+                help="include a Python assertion script",
+            )
+        elif name == "run":
+            p.add_argument("suite", type=Path)
+            solver = p.add_mutually_exclusive_group(required=True)
+            solver.add_argument("--agent", type=Path, help="Python adapter executed inside the sandbox")
+            solver.add_argument("--submission", type=Path, help="grade one candidate JSON file")
+            solver.add_argument("--endpoint", help="full OpenAI-compatible chat completions URL")
+            p.add_argument("--model")
+            p.add_argument(
+                "--allow-send",
+                action="store_true",
+                help="send reviewed prompts and files to the endpoint",
+            )
+            p.add_argument(
+                "--rates",
+                nargs=2,
+                type=float,
+                metavar=("INPUT", "OUTPUT"),
+                help="USD per million tokens",
+            )
+            p.add_argument("--repeat", type=positive, default=1)
+            p.add_argument(
+                "--compare-rule",
+                choices=categories,
+                help="pair baseline and proposed instruction trials",
+            )
+            p.add_argument("--target", choices=TARGETS, default="codex")
+            p.add_argument("--no-save", action="store_true")
+        elif name == "runs":
+            p.add_argument("id", nargs="?")
+    return ap
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(
-        prog="agent-replay",
-        description="Mine failures from archived agent sessions and serve them over MCP.",
-    )
-    sub = ap.add_subparsers(dest="cmd", required=True)
-
-    p = sub.add_parser("report", help="print a failure report over the local index")
-    p.add_argument("--json", action="store_true")
-    p.set_defaults(func=cmd_report)
-
-    p = sub.add_parser("suggest", help="suggest CLAUDE.md / AGENTS.md / Cursor rule lines")
-    p.add_argument("--target", default="all", choices=["all", "claude", "codex", "cursor", "agents"])
-    p.set_defaults(func=cmd_suggest)
-
-    p = sub.add_parser("extract", help="write an eval task from one archived session")
-    p.add_argument("session_id")
-    p.add_argument("-o", "--output")
-    p.set_defaults(func=cmd_extract)
-
-    p = sub.add_parser("adapters", help="list runner adapters (stubs in this release)")
-    p.set_defaults(func=cmd_adapters)
-
-    p = sub.add_parser("mcp", help="run the read-only MCP server on stdio")
-    p.set_defaults(func=cmd_mcp)
-
-    args = ap.parse_args(argv)
-    return args.func(args)
+    args = parser().parse_args(argv)
+    try:
+        return args.func(args) or 0
+    except KeyError as e:
+        print(f"session not found: {e}", file=sys.stderr)
+    except (ValueError, OSError, ExecutionError, sqlite3.Error, subprocess.TimeoutExpired) as e:
+        print(f"agent-replay: {e}", file=sys.stderr)
+    return 1
 
 
 if __name__ == "__main__":

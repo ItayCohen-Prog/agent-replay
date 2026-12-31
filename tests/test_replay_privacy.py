@@ -1,7 +1,5 @@
 """Guardrails: fixtures stay synthetic, and replay never writes the index."""
 
-from pathlib import Path
-
 from replay_index import FIXTURE_SESSIONS, write_index
 
 from agent_replay.index import Index
@@ -30,6 +28,7 @@ def test_index_open_is_read_only(tmp_path):
 
 def test_mask_before_clipping_and_search_returns_only_metadata(tmp_path):
     import pytest
+
     from agent_replay.mining import mine_session
     from agent_replay.report import render_report
 

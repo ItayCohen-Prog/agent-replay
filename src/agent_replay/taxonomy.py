@@ -6,10 +6,10 @@ all use these strings. Add a category at the end; do not rename an existing one.
 
 from __future__ import annotations
 
-from enum import Enum
+from enum import StrEnum
 
 
-class FailureCategory(str, Enum):
+class FailureCategory(StrEnum):
     API_ERROR = "api_error"
     TURN_ABORTED = "turn_aborted"
     TOOL_ERROR = "tool_error"

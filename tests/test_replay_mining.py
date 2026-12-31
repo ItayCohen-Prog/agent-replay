@@ -115,6 +115,7 @@ def test_labelled_signals_and_confounders(tmp_path):
 
 def test_count_distinct_affected_sessions_and_invalidate(tmp_path):
     import sqlite3
+
     from agent_replay.mining import SignalCache
 
     db = write_index(

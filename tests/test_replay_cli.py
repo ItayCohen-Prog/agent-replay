@@ -1,5 +1,3 @@
-from pathlib import Path
-
 from replay_index import FIXTURE_SESSIONS, write_index
 
 from agent_replay.cli import main

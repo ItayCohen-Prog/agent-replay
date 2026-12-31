@@ -1,81 +1,101 @@
-"""Turn a failure report into suggested edits for agent config files.
-
-Suggestions are templates keyed by failure category. They are meant to be
-reviewed by a human before landing in CLAUDE.md, AGENTS.md or Cursor rules.
-"""
+"""Evidence-linked instruction changes for review and paired replay."""
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+from difflib import unified_diff
+from pathlib import Path
+
 from .mining import FailureReport
-from .taxonomy import FailureCategory
+from .taxonomy import FailureCategory as Category
 
-# One concrete rule per category. Wording is imperative so it can be pasted.
-_RULES: dict[FailureCategory, str] = {
-    FailureCategory.API_ERROR: (
-        "When a provider call fails, report the error and stop; do not invent a successful result."
-    ),
-    FailureCategory.TURN_ABORTED: (
-        "Keep each turn small enough to finish; if you must stop, leave a short status of what is done."
-    ),
-    FailureCategory.TOOL_ERROR: (
-        "If a tool call fails, quote the error and try a different approach; never claim the tool succeeded."
-    ),
-    FailureCategory.TEST_FAILURE: (
-        "After changing code, run the project's tests and fix failures before saying the work is done."
-    ),
-    FailureCategory.PERMISSION_DENIED: (
-        "Do not retry a permission error with elevated rights unless the user asked for that."
-    ),
-    FailureCategory.MISSING_PATH: (
-        "Read a path or list the directory before editing; do not assume a file exists."
-    ),
-    FailureCategory.USER_CORRECTION: (
-        "When the user says the result is wrong, restate the request and confirm the fix against their words."
-    ),
-    FailureCategory.INCOMPLETE: (
-        "End every task with a final answer that addresses the user's request, including what was not done."
-    ),
-    FailureCategory.CONTEXT_PRESSURE: (
-        "When the conversation is long, summarize decisions and file paths before continuing so compaction loses less."
-    ),
+RULES = {
+    Category.API_ERROR: "If a provider request fails, report the status and identify which work remains unverified.",
+    Category.TURN_ABORTED: "Before a long operation, record its purpose and the next safe step for resuming it.",
+    Category.TOOL_ERROR: "Check the exit code and stderr before relying on a tool result. Verify the result after retrying.",
+    Category.TEST_FAILURE: "Run the failing test before editing, then rerun it and the related suite. Report the commands and results.",
+    Category.PERMISSION_DENIED: "On permission denial, identify the blocked resource and ask before escalating privileges.",
+    Category.MISSING_PATH: "Confirm the repository root and locate the target with tracked files before editing a missing path.",
+    Category.USER_CORRECTION: "Turn each requested behavior into a checklist and verify the result against it before handoff.",
+    Category.INCOMPLETE: "End with the verified outcome and list any blocked or unfinished work.",
+    Category.CONTEXT_PRESSURE: "For long tasks, summarize decisions, changed files and pending checks before compaction.",
 }
-
-_TARGETS = {
-    "claude": [("CLAUDE.md", "Claude Code")],
-    "codex": [("AGENTS.md", "Codex")],
-    "cursor": [(".cursor/rules", "Cursor")],
-    "agents": [("AGENTS.md", "Codex / generic agents")],
-}
+TARGETS = {"claude": "CLAUDE.md", "codex": "AGENTS.md", "cursor": ".cursor/rules/agent-replay.mdc"}
 
 
-def suggest_config(report: FailureReport, target: str = "all") -> str:
-    if target == "all":
-        files = [("CLAUDE.md", "Claude Code"), ("AGENTS.md", "Codex"), (".cursor/rules", "Cursor")]
-    elif target in _TARGETS:
-        files = _TARGETS[target]
-    else:
-        raise ValueError(f"unknown target {target!r}; expected claude, codex, cursor, agents, or all")
+def proposed_file(path: str, current: str, categories: list[Category]) -> str:
+    lines = [f"- {RULES[c]}" for c in categories if RULES[c] not in current]
+    if not lines:
+        return current
+    if not current and path.endswith(".mdc"):
+        current = "---\ndescription: Lessons from reviewed agent trials\nalwaysApply: true\n---\n"
+    return current + ("\n" if current and not current.endswith("\n") else "") + "\n".join(lines) + "\n"
 
-    ranked = sorted(report.by_category.items(), key=lambda kv: (-kv[1], kv[0]))
-    lines = ["# Agent Replay config suggestions", ""]
-    if not ranked:
-        lines.append("No recurring failures in the scanned sessions. No config change suggested.")
-        lines.append("")
-        return "\n".join(lines)
 
-    lines.append("These lines are grounded in failure categories mined from the local archive.")
-    lines.append("Review them before pasting; they are suggestions, not an automatic patch.")
-    lines.append("")
-    rules = []
-    for cat, n in ranked:
-        rule = _RULES.get(FailureCategory(cat))
-        if rule:
-            rules.append((cat, n, rule))
+@dataclass(frozen=True)
+class Proposal:
+    category: str
+    rule: str
+    sessions: int
+    examples: list[tuple[str, int]]
 
-    for filename, label in files:
-        lines.append(f"## {filename} ({label})")
-        lines.append("")
-        for cat, n, rule in rules:
-            lines.append(f"- ({cat}, {n} hit{'s' if n != 1 else ''}) {rule}")
-        lines.append("")
-    return "\n".join(lines)
+
+def proposals(report: FailureReport, minimum: int = 1) -> list[Proposal]:
+    items = []
+    for key, count in report.by_category.items():
+        if count < minimum:
+            continue
+        samples = []
+        for session in report.sessions:
+            hit = next((h for h in session.hits if h.category == key), None)
+            if hit:
+                samples.append((session.session_id, hit.seq))
+            if len(samples) == 3:
+                break
+        items.append(Proposal(key, RULES[Category(key)], count, samples))
+    return items
+
+
+def suggest_config(
+    report: FailureReport, target: str = "all", *, repo: Path | None = None, minimum: int = 1
+) -> str:
+    targets = (
+        TARGETS.values() if target == "all" else [TARGETS["codex" if target == "agents" else target]]
+    )
+    items = proposals(report, minimum)
+    if not items:
+        return "No recurring failures meet the selected threshold.\n"
+    lines = [
+        "# Agent Replay config suggestions",
+        "",
+        "Review and test each rule before applying it.",
+        "",
+    ]
+    for item in items:
+        refs = ", ".join(f"{sid} #{seq}" for sid, seq in item.examples)
+        lines.append(f"- {item.category} ({item.sessions} sessions) — {refs}")
+    for path in targets:
+        lines.extend(["", f"## {path}"])
+        current = ""
+        if repo:
+            file = repo / path
+            if not file.resolve().is_relative_to(repo.resolve()):
+                raise ValueError("config path escapes the repository")
+            if file.is_file():
+                current = file.read_text()
+        new = proposed_file(path, current, [Category(item.category) for item in items])
+        if new == current:
+            lines.append("All rules already present.")
+        elif repo:
+            lines.extend(
+                line.rstrip("\n")
+                for line in unified_diff(
+                    current.splitlines(True),
+                    new.splitlines(True),
+                    fromfile="a/" + path if (repo / path).exists() else "/dev/null",
+                    tofile="b/" + path,
+                )
+            )
+        else:
+            lines.append(new)
+    return "\n".join(lines) + "\n"
