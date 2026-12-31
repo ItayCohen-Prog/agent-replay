@@ -29,7 +29,10 @@ def render_report(report: FailureReport, *, max_sessions: int = 20) -> str:
         lines.append(f"  {sess.session_id}  [{sess.source}]  {sess.title}")
         lines.append(f"    {cats}")
         for hit in sess.hits[:4]:
-            lines.append(f"    - #{hit.seq} {hit.category.value}: {hit.evidence}")
+            prompt = (
+                f"extract --seq {hit.prompt_seq}" if hit.prompt_seq is not None else "no linked prompt"
+            )
+            lines.append(f"    - #{hit.seq} {hit.category.value} ({prompt}): {hit.evidence}")
     if len(report.sessions) > max_sessions:
         lines.append(f"  … {len(report.sessions) - max_sessions} more")
     lines.append("")

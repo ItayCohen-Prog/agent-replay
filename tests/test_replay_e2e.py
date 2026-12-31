@@ -393,3 +393,14 @@ def test_incoming_delegation_starts_a_new_turn_but_reply_does_not(env):
             task = extract_task(index, session.session_id, seq=seq)
             assert task.prompt == "Debug billing"
             assert set(task.categories) == set(report.by_category)
+
+
+def test_report_extracts_the_original_request_for_a_correction(tmp_path):
+    from replay_index import FIXTURE_SESSIONS, write_index
+
+    write_index(tmp_path / "index.db", FIXTURE_SESSIONS)
+    text = cli(tmp_path, "report", "--category", "user_correction")
+    assert "#4 user_correction (extract --seq 0)" in text
+    task = json.loads(cli(tmp_path, "extract", "claude:fixture-tool-error", "--seq", "0"))
+    assert task["prompt"] == "Fix the JSON parser in parse.py."
+    assert "user_correction" in task["categories"]

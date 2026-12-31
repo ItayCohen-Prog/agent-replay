@@ -249,10 +249,10 @@ Open **Replay** in the web UI. Select a category to inspect evidence and a propo
 agent-replay report --recent 500
 agent-replay report --source codex --category test_failure --json
 agent-replay suggest --target codex --minimum 2 --repo .
-agent-replay extract "$SESSION_ID" --seq "$SEQ" -o "$HOME/replay-task.json"
+agent-replay extract "$SESSION_ID" --seq "$PROMPT_SEQ" -o "$HOME/replay-task.json"
 ```
 
-Replace the variables with a session ID and sequence from the report. Extraction without a check creates a draft. Review for private information before sharing or sending anything. Analysis reads the index locally. Agent Replay never edits your repository or collector data. A connected MCP host may forward tool results to its provider.
+Use the session ID and the number after `extract --seq` in the text report, or `prompt_seq` in JSON. A correction points back to the earlier user request. Extraction without a check creates a draft. Review for private information before sharing or sending anything. Analysis reads the index locally. Agent Replay never edits your repository or collector data. A connected MCP host may forward tool results to its provider.
 
 [Task format, adapters and example comparisons](docs/REPLAY.md) · [Claude Code, Codex and T3 Code setup](plugins/README.md) · [Design decisions and research](docs/DECISIONS.md)
 
