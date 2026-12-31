@@ -81,7 +81,9 @@ def main():
                     check,
                     {"__name__": "__main__", "output": request["output"]},
                 )
-            except Exception as error:
+            # argparse and sys.exit raise SystemExit, outside Exception.
+            # Attribute explicit exits to their originating workspace frames.
+            except BaseException as error:
                 if not candidate_failure(error, workspace):
                     raise
                 result = "fail"

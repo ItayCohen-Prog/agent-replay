@@ -69,6 +69,9 @@ def test_python_grading_separates_candidate_defects_from_broken_checks():
                 "def after_discount(a,b): return a / 0",
                 "def after_discount(a): return a",
                 "after_discount = None",
+                "import sys; sys.exit(0)",
+                "import argparse; argparse.ArgumentParser().error('bad')",
+                "def after_discount(a,b): raise SystemExit(1)",
             ]
         )
 
@@ -76,15 +79,16 @@ def test_python_grading_separates_candidate_defects_from_broken_checks():
             return Submission(files={"price.py": next(self.candidates)})
 
     sandbox = Sandbox(os.environ["REPLAY_TEST_ENGINE"])
-    run = run_suite([task], Answers(), repeat=6, sandbox=sandbox)
-    assert [t["status"] for t in run["trials"]] == ["pass"] + ["fail"] * 5
-    assert run["summary"]["baseline"]["success_rate"] == 1 / 6
+    run = run_suite([task], Answers(), repeat=9, sandbox=sandbox)
+    assert [t["status"] for t in run["trials"]] == ["pass"] + ["fail"] * 8
+    assert run["summary"]["baseline"]["success_rate"] == 1 / 9
 
-    task.checks = [PythonGrader(code="raise RuntimeError('grader malfunction')")]
-    Answers.candidates = iter([""])
-    broken = run_suite([task], Answers(), sandbox=sandbox)
-    assert broken["trials"][0]["status"] == "error"
-    assert broken["summary"]["baseline"]["success_rate"] is None
+    for code in ("raise RuntimeError('grader malfunction')", "raise SystemExit(0)"):
+        task.checks = [PythonGrader(code=code)]
+        Answers.candidates = iter([""])
+        broken = run_suite([task], Answers(), sandbox=sandbox)
+        assert broken["trials"][0]["status"] == "error"
+        assert broken["summary"]["baseline"]["success_rate"] is None
 
 
 @pytest.mark.parametrize(
