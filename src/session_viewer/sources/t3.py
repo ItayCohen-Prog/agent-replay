@@ -19,6 +19,7 @@ from __future__ import annotations
 import hashlib
 import re
 import sqlite3
+from bisect import bisect_left, bisect_right
 from pathlib import Path
 
 import orjson
@@ -100,10 +101,59 @@ def _j(text):
         return text
 
 
+def _timeline(items, messages, runs):
+    """Insert message-only rows in the turn stream without reordering ordinal items.
+
+    The projections are exported separately. An item's update can arrive hours after
+    its creation, so a global sort on updated_at can move a tool past the next turn.
+    """
+    items.sort(key=lambda x: x.get("ordinal") or 0)
+    seen = {(it.get("p") or {}).get("messageId") for it in items}
+    missing = [m for m in messages if m["id"] not in seen]
+    if not missing:
+        yield from items
+        return
+
+    # Use creation time for insertion. Keep the search keys monotonic even if a
+    # late completion is the only clock available. Run bounds disambiguate ties.
+    times = []
+    first, end = {}, {}
+    for i, it in enumerate(items):
+        rid = it.get("run_id")
+        if rid:
+            first.setdefault(rid, i)
+            end[rid] = i + 1
+        ip = it.get("p") or {}
+        ts = parse_ts(ip.get("createdAt") or ip.get("completedAt") or it.get("updated_at"))
+        times.append(max(times[-1] if times else 0, ts or 0))
+
+    slots = {}
+    run_order = {rid: i for i, rid in enumerate(runs)}
+    for m in missing:
+        rid = m.get("run_id")
+        assistant = m.get("role") == "assistant"
+        run = runs.get(rid) or {}
+        ts = parse_ts(m.get("created_at") or run.get("completed_at" if assistant else "requested_at"))
+        lo, hi = first.get(rid, 0), end.get(rid, len(items))
+        if ts is None or lo == hi or times[hi - 1] == 0:
+            pos = hi if assistant else lo
+        else:
+            search = bisect_right if assistant else bisect_left
+            pos = search(times, ts, lo, hi)
+        slots.setdefault(pos, []).append((ts or 0, run_order.get(rid, -1), m))
+
+    for i in range(len(items) + 1):
+        if i in slots:
+            for _, _, m in sorted(slots[i], key=lambda row: row[:2]):
+                yield m
+        if i < len(items):
+            yield items[i]
+
+
 class T3Source(Source):
     name = SRC
     label = "T3 Code"
-    parser_version = 13
+    parser_version = 14
     incremental = False
 
     def watch_paths(self):
@@ -450,24 +500,18 @@ class T3Source(Source):
                 legacy_ids.add(d.get("message_id"))
         imported = p.get("historyOrigin") == "v1_import"
 
-        seen_messages = set()
-        for it in sorted(items.values(), key=lambda x: x.get("ordinal") or 0):
-            if imported and not it.get("run_id") and legacy:
-                continue
-            run = runs.get(it.get("run_id")) or {}
-            model = run.get("model") or default_model
-            ip = it.get("p") or {}
-            if ip.get("messageId"):
-                seen_messages.add(ip["messageId"])
-            self._item(job, sid, it, ip, model, run)
-        for m in sorted(messages.values(), key=lambda x: x.get("created_at") or ""):
-            if m["id"] in seen_messages or m["id"] in legacy_ids:
-                continue
-            if imported and not m.get("run_id") and legacy:
-                continue
+        def keep(row):
+            return not (imported and legacy and not row.get("run_id"))
+
+        stream = [it for it in items.values() if keep(it)]
+        fallback = [m for m in messages.values() if keep(m) and m["id"] not in legacy_ids]
+        for m in _timeline(stream, fallback, runs):
             mp = m.get("p") or {}
             run = runs.get(m.get("run_id")) or {}
             model = run.get("model") or default_model
+            if m["rec"] == "item":
+                self._item(job, sid, m, mp, model, run)
+                continue
             ts = parse_ts(m.get("created_at"))
             text = mp.get("text") or ""
             if not text.strip():

@@ -922,3 +922,65 @@ def test_legacy_t3_status_survives_a_successful_final_answer(env):
             "[error] declined",
             "[failed]",
         ]
+
+
+@pytest.mark.parametrize("clock", ["normal", "tie", "missing", "unlinked", "both"])
+def test_t3_message_only_prompt_stays_with_its_run(env, clock):
+    conn, archive, tmp = env
+    rel = "t3/threads/fixture-mixed.jsonl"
+
+    def record(i, role, text, *, fallback=False, linked=None):
+        run = "r1" if i < 2 else "r2"
+        ts = f"2026-12-10T12:0{i}:00Z"
+        if clock == "tie" and i >= 2:
+            ts = "2026-12-10T12:02:00Z"
+        if clock == "missing":
+            ts = None
+        if fallback:
+            return {
+                "rec": "message",
+                "id": f"m{i}",
+                "role": role,
+                "created_at": ts,
+                "run_id": None if clock == "unlinked" else run,
+                "p": {"text": text},
+            }
+        data = (
+            {"text": text, "messageId": linked}
+            if role != "command"
+            else {"input": "pytest", "exitCode": 1, "output": "1 failed"}
+        )
+        return {
+            "rec": "item",
+            "id": f"i{i}",
+            "ordinal": i,
+            "type": role + "_message" if role != "command" else "command_execution",
+            "run_id": run,
+            "updated_at": ts,
+            "p": data,
+        }
+
+    write_jsonl(
+        archive.path(rel),
+        [
+            {"rec": "thread", "thread_id": "fixture-mixed"},
+            {
+                "rec": "runs",
+                "runs": [{"run_id": "r1", "model": "first"}, {"run_id": "r2", "model": "second"}],
+            },
+            record(0, "user", "First task", linked="m0"),
+            record(1, "assistant", "Done.", fallback=clock == "both"),
+            record(3, "command", ""),
+            record(4, "assistant", "Retried."),
+            record(0, "user", "Duplicate", fallback=True),
+            record(2, "user", "Run the failing test", fallback=True),
+        ],
+    )
+    index_paths(conn, archive, [T3Source()], [rel])
+    with closing(Index.open(tmp / "index.db")) as idx:
+        report = mine_index(idx)
+        assert report.by_category == {"test_failure": 1, "tool_error": 1}
+        assert {(h.seq, h.prompt_seq, h.model) for h in report.sessions[0].hits} == {(4, 2, "second")}
+        task = extract_task(idx, "t3:fixture-mixed", seq=4)
+        assert (task.prompt, task.model) == ("Run the failing test", "second")
+        assert idx.turn_model("t3:fixture-mixed", 0) == "first"
