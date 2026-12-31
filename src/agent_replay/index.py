@@ -107,7 +107,6 @@ class Index:
         return [
             dict(
                 session_id=r["id"],
-                title=excerpt(r["title"]) or "(untitled)",
                 source=r["source"],
                 project=excerpt(r["project"]),
             )

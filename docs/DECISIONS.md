@@ -80,7 +80,9 @@ is descriptive. Validate on held-out tasks before adopting a rule.
 Use the [Python SDK](https://py.sdk.modelcontextprotocol.io/) for stdio and schema
 validation. [MCP's trust model](https://modelcontextprotocol.io/specification/2026-07-28)
 requires control over data access and execution. Default to bounded archive
-queries and run inspection. Allow execution only with a local operator-selected
+queries and run inspection. Omit titles from MCP responses even when searchable.
+The collector can derive a title verbatim from a user turn, and credential masking
+cannot remove arbitrary personal details. Keep evidence in the local reader. Allow execution only with a local operator-selected
 suite and solver. Keep HTTP read-only. Package [Claude Code](https://code.claude.com/docs/en/plugins/install)
 and [Codex](https://developers.openai.com/plugins/build/plugins) marketplaces.
 [T3 Code supports agent tools over MCP](https://github.com/pingdotgg/t3code/blob/main/docs/user/tools.md).

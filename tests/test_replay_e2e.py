@@ -1,5 +1,6 @@
 """Synthetic archive → real parser → task → isolated solver → independent verifier."""
 
+import asyncio
 import json
 import os
 import subprocess
@@ -9,6 +10,8 @@ from pathlib import Path
 
 import pytest
 from conftest import index_paths, write_jsonl
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
 
 from agent_replay.evals import extract_task
 from agent_replay.index import Index
@@ -35,6 +38,27 @@ def cli(tmp, *args, status=0):
     if "--endpoint" in args and "--allow-send" not in args:
         assert "--allow-send" in result.stderr
     return result.stdout
+
+
+async def check_mcp_privacy(tmp, session_id, query, prompt):
+    server = StdioServerParameters(
+        command=sys.executable,
+        args=["-m", "agent_replay.mcp_server"],
+        env={**os.environ, "AGENT_REPLAY_DB": str(tmp / "index.db")},
+    )
+    async with stdio_client(server) as streams, ClientSession(*streams) as client:
+        await client.initialize()
+        for name, args in [
+            ("search_sessions", {"query": query}),
+            ("list_failures", {}),
+            ("failure_stats", {}),
+        ]:
+            result = await client.call_tool(name, args)
+            assert not result.isError
+            assert session_id in str(result)
+            assert prompt not in str(result)
+            records = result.structuredContent.get("items", result.structuredContent.get("sessions", []))
+            assert all("title" not in record for record in records)
 
 
 def test_ingest_to_score(env):
@@ -68,6 +92,8 @@ def test_ingest_to_score(env):
     report = json.loads(cli(tmp, "report", "--category", "test_failure", "--json"))
     assert report["by_category"] == {"test_failure": 1}
     session = report["sessions"][0]
+    assert session["title"] == "Name the missing CLI command."
+    asyncio.run(check_mcp_privacy(tmp, session["session_id"], "missing", session["title"]))
     task = tmp / "task.json"
     cli(
         tmp,
@@ -222,3 +248,5 @@ def test_indexed_t3_signals_preserve_provenance(env, monkeypatch):
         task = extract_task(index, hit.session_id, seq=hit.seq)
         assert task.prompt == prompt
         assert set(task.categories) == set(report.by_category)
+        assert report.sessions[0].title == prompt
+    asyncio.run(check_mcp_privacy(tmp, hit.session_id, "canary", prompt))
