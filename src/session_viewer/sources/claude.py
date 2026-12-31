@@ -21,7 +21,7 @@ from pathlib import Path
 import orjson
 
 from ..archive import MirrorRoot
-from ..model import Msg, json_text, parse_ts, to_text
+from ..model import Msg, json_text, parse_ts, to_text, tool_status_text
 from .base import HostImport, ParseJob, Source, home
 
 SRC = "claude-code"
@@ -112,7 +112,7 @@ def resolve_pastes(display: str, pasted: dict, paste_dir: Path | None) -> str:
 class ClaudeSource(Source):
     name = SRC
     label = "Claude Code"
-    parser_version = 7
+    parser_version = 8
 
     def mirror_roots(self) -> list[MirrorRoot]:
         return self._roots(home(".claude"), SRC)
@@ -294,6 +294,7 @@ class ClaudeSource(Source):
                         text = block.get("text") or ""
                         if model == "<synthetic>" or d.get("isApiErrorMessage"):
                             job.message(sid, Msg("event", text, nid, author_kind="system",
+                                                 tool="error" if d.get("isApiErrorMessage") else None,
                                                  **{**base, "global_key": gk}))
                         elif text.strip():
                             job.message(sid, Msg("output", text, nid, author_kind="model", author=model,
@@ -405,13 +406,18 @@ class ClaudeSource(Source):
                 text = to_text(b.get("content"))
                 common = {**base, "global_key": f"claude:res:{tid}"}
                 call = agent_calls.get(tid)
-                if call == "cli":
+                child = None
+                if call == "agent" and tur.get("agentId"):
+                    child = f"claude:{self._native(sid)}:{tur['agentId']}"
+                status = "error" if b.get("is_error") else tur.get("status")
+                if tool_status_text("", status):
+                    tool = {"cli": "Bash", "agent": "Agent"}.get(call, "error")
+                    job.message(sid, Msg("tool_result", tool_status_text(text, status), f"res:{tid}",
+                                         author_kind="tool", tool=tool, link_session=child, **common))
+                elif call == "cli":
                     job.message(sid, Msg("agent", text, f"res:{tid}", author_kind="program",
                                          author="cli agent", direction="reply", tool="Bash", **common))
                 elif call == "agent":
-                    child = None
-                    if tur.get("agentId"):
-                        child = f"claude:{self._native(sid)}:{tur['agentId']}"
                     if tur.get("isAsync") or tur.get("status") == "async_launched":
                         job.message(sid, Msg("tool_result", text, f"res:{tid}", author_kind="tool",
                                              tool="Agent", link_session=child, **common))
@@ -421,8 +427,7 @@ class ClaudeSource(Source):
                                              model=tur.get("resolvedModel"), direction="reply",
                                              link_session=child, tool="Agent", **common))
                 else:
-                    job.message(sid, Msg("tool_result", text, f"res:{tid}", author_kind="tool",
-                                         tool="error" if b.get("is_error") else None, **common))
+                    job.message(sid, Msg("tool_result", text, f"res:{tid}", author_kind="tool", **common))
             return
 
         text = to_text(content)

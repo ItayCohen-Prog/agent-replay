@@ -16,7 +16,7 @@ import re
 import orjson
 
 from ..archive import MirrorRoot
-from ..model import Msg, json_text, parse_ts, to_text
+from ..model import Msg, json_text, parse_ts, to_text, tool_status_text
 from .base import HostImport, ParseJob, Source, home
 
 SRC = "gemini"
@@ -34,7 +34,7 @@ def _include(rel: str) -> bool:
 class GeminiSource(Source):
     name = SRC
     label = "Gemini CLI"
-    parser_version = 3
+    parser_version = 4
     incremental = False  # the CLI rewrites the whole file
 
     def mirror_roots(self) -> list[MirrorRoot]:
@@ -125,9 +125,12 @@ class GeminiSource(Source):
         name = tc.get("name") or "tool"
         args = tc.get("args") or {}
         out_parts = []
+        status = tc.get("status")
         for r in tc.get("result") or []:
             resp = ((r or {}).get("functionResponse") or {}).get("response") if isinstance(r, dict) else None
             if isinstance(resp, dict):
+                if resp.get("error"):
+                    status = "error"
                 out_parts.append(to_text(resp.get("output") if "output" in resp else resp.get("error") or resp))
         output = "\n".join(p for p in out_parts if p) or to_text(tc.get("resultDisplay"))
         tbase = {**base, "ts": parse_ts(tc.get("timestamp")) or base["ts"]}
@@ -135,12 +138,12 @@ class GeminiSource(Source):
             # Gemini CLI sub-agents (cli_help, codebase_investigator, …) run as tools.
             job.message(sid, Msg("agent", args.get("question") or args.get("objective") or json_text(args), nid,
                                  direction="out", recipient=name, tool=name, **mk, **base))
-            job.message(sid, Msg("agent", output, f"{nid}:out", author_kind="model", author=name,
-                                 direction="reply", tool=name, **tbase))
-            return
-        job.message(sid, Msg("tool_call", json_text(args), nid, tool=name, **mk, **base))
-        status = tc.get("status")
-        if output or status in ("error", "failed", "cancelled", "canceled"):
-            if status not in (None, "success"):
-                output = f"[{status}] {output}".rstrip()
+            if not tool_status_text("", status):
+                job.message(sid, Msg("agent", output, f"{nid}:out", author_kind="model", author=name,
+                                     direction="reply", tool=name, **tbase))
+                return
+        else:
+            job.message(sid, Msg("tool_call", json_text(args), nid, tool=name, **mk, **base))
+        output = tool_status_text(output, status)
+        if output:
             job.message(sid, Msg("tool_result", output, f"{nid}:out", author_kind="tool", tool=name, **tbase))

@@ -735,3 +735,130 @@ def test_gemini_notice_severity_is_not_inferred_from_its_title(env):
     with closing(Index.open(tmp / "index.db")) as idx:
         (hit,) = mine_index(idx).sessions[0].hits
         assert (hit.category, hit.seq, hit.evidence) == ("api_error", 3, "Provider unavailable")
+
+
+@pytest.mark.parametrize("failed", [True, False])
+def test_delegation_outcomes_reach_replay_without_mining_successful_replies(env, failed):
+    from test_parsers import SID, _claude_main
+
+    from session_viewer.sources.claude import ClaudeSource
+    from session_viewer.sources.gemini import GeminiSource
+
+    conn, archive, tmp = env
+    # A successful agent can quote the same diagnostic in its report.
+    result = "Permission denied"
+    status = "failed" if failed else "completed"
+    claude = f"claude-code/projects/-home-x-proj/{SID}.jsonl"
+    rows = _claude_main()
+    rows[3]["toolUseResult"]["status"] = status
+    rows[3]["message"]["content"][0].update(is_error=failed, content=result)
+    write_jsonl(archive.path(claude), rows)
+    gemini = "gemini/tmp/fixture/chats/session-test-00000003.json"
+    call = {
+        "name": "cli_help",
+        "status": "error" if failed else "success",
+        "resultDisplay": f"Subagent 'cli_help': {result}",
+    }
+    write_jsonl(
+        archive.path(gemini),
+        [
+            {
+                "sessionId": "fixture",
+                "messages": [
+                    {"type": "user", "content": "Check the CLI"},
+                    {"type": "gemini", "toolCalls": [call]},
+                    {"type": "gemini", "content": "Done."},
+                ],
+            }
+        ],
+    )
+    t3 = "t3/threads/fixture-delegate.jsonl"
+    write_jsonl(
+        archive.path(t3),
+        [
+            {"rec": "thread", "thread_id": "fixture-delegate"},
+            {
+                "rec": "item",
+                "id": "u",
+                "ordinal": 0,
+                "type": "user_message",
+                "p": {"text": "Check the CLI"},
+            },
+            {
+                "rec": "item",
+                "id": "d",
+                "ordinal": 1,
+                "type": "subagent",
+                "status": status,
+                "p": {"prompt": "Investigate", "result": result},
+            },
+            {
+                "rec": "item",
+                "id": "a",
+                "ordinal": 2,
+                "type": "assistant_message",
+                "p": {"text": "Done."},
+            },
+        ],
+    )
+    index_paths(conn, archive, [ClaudeSource(), GeminiSource(), T3Source()], [claude, gemini, t3])
+    with closing(Index.open(tmp / "index.db")) as idx:
+        report = mine_index(idx)
+        assert report.sessions_scanned == 3
+        assert report.by_category == ({"permission_denied": 3, "tool_error": 3} if failed else {})
+        for session in report.sessions:
+            assert len(session.hits) == 2
+            assert all(h.prompt_seq == 0 and result in h.evidence for h in session.hits)
+        assert idx.conn.execute("SELECT count(*) FROM messages WHERE direction='reply'").fetchone()[
+            0
+        ] == (0 if failed else 3)
+
+
+def test_recovered_errors_keep_their_provider_or_tool_attribution(env):
+    from test_parsers import SID, _claude_main
+
+    from session_viewer.sources.claude import ClaudeSource
+    from session_viewer.sources.gemini import GeminiSource
+
+    conn, archive, tmp = env
+    message = "Service unavailable"
+    claude = f"claude-code/projects/-home-x-proj/{SID}.jsonl"
+    rows = _claude_main()
+    rows[4]["isApiErrorMessage"] = True
+    rows[4]["message"]["content"][0]["text"] = message
+    write_jsonl(archive.path(claude), rows)
+    gemini = "gemini/tmp/fixture/chats/session-test-00000004.json"
+    call = {"name": "search", "result": [{"functionResponse": {"response": {"error": message}}}]}
+    write_jsonl(
+        archive.path(gemini),
+        [
+            {
+                "sessionId": "fixture",
+                "messages": [
+                    {"type": "user", "content": "Search"},
+                    {"type": "gemini", "toolCalls": [call]},
+                    {"type": "gemini", "content": "Done."},
+                ],
+            }
+        ],
+    )
+    tid = "aaaa0000-0000-7000-8000-000000000005"
+    codex = f"codex/sessions/2026/10/01/rollout-2026-10-01T10-00-00-{tid}.jsonl"
+    write_jsonl(
+        archive.path(codex),
+        [
+            {"type": "session_meta", "payload": {"id": tid}},
+            {"type": "event_msg", "payload": {"type": "user_message", "message": "Check"}},
+            {"type": "event_msg", "payload": {"type": "error", "message": message}},
+            {"type": "event_msg", "payload": {"type": "agent_message", "message": "Done."}},
+        ],
+    )
+    index_paths(conn, archive, [ClaudeSource(), GeminiSource(), CodexSource()], [claude, gemini, codex])
+    with closing(Index.open(tmp / "index.db")) as idx:
+        report = mine_index(idx)
+        assert report.by_category == {"api_error": 2, "tool_error": 1}
+        assert {s.source for s in report.sessions} == {"gemini", "codex", "claude-code"}
+        for session in report.sessions:
+            (hit,) = session.hits
+            assert message in hit.evidence and hit.prompt_seq == 0
+            assert hit.category == ("tool_error" if session.source == "gemini" else "api_error")

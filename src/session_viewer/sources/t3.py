@@ -103,7 +103,7 @@ def _j(text):
 class T3Source(Source):
     name = SRC
     label = "T3 Code"
-    parser_version = 12
+    parser_version = 13
     incremental = False
 
     def watch_paths(self):
@@ -560,8 +560,12 @@ class T3Source(Source):
             job.message(sid, Msg("agent", (f"**{title}**\n\n" if title else "") + prompt, nid, direction="out",
                                  recipient=ip.get("driver") or "sub-agent", link_session=child, tool="subagent",
                                  **mk, **base))
-            if ip.get("result"):
-                job.message(sid, Msg("agent", ip["result"], f"{nid}:result", author_kind="model", author=None,
+            result = to_text(ip.get("result"))
+            if failure:
+                job.message(sid, Msg("tool_result", tool_status_text(result, status), f"{nid}:result",
+                                     author_kind="tool", tool="subagent", link_session=child, **base))
+            elif result:
+                job.message(sid, Msg("agent", result, f"{nid}:result", author_kind="model", author=None,
                                      direction="reply", link_session=child, tool="subagent", **base))
         elif typ == "file_change":
             job.message(sid, Msg("tool_call", f"{ip.get('fileName', '')}\n\n{ip.get('diffStr', '')}", nid,

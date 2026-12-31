@@ -83,7 +83,7 @@ def strip_envelope(text: str) -> str:
 class CodexSource(Source):
     name = SRC
     label = "Codex"
-    parser_version = 8
+    parser_version = 9
 
     def mirror_roots(self) -> list[MirrorRoot]:
         return self._roots(home(".codex"), SRC)
@@ -334,6 +334,9 @@ class CodexSource(Source):
                 if et == "thread_settings_applied":
                     ts_ = p.get("thread_settings") or {}
                     st["model"] = ts_.get("model") or st.get("model")
+                elif et in ("error", "stream_error"):
+                    text = to_text(p.get("message") or p.get("error") or et)
+                    job.message(sid, Msg("event", text, nid, tool="error", **base))
                 elif et == "turn_aborted":
                     job.message(sid, Msg("event", f"Turn aborted ({p.get('reason', 'interrupted')})", nid, **base))
                 elif et in ("user_message",) and not st.get("has_response_items"):
