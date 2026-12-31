@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "id": "discount-floor",
+  "prompt": "Fix price.after_discount(cents, coupon). Subtract the coupon, but never return a negative price.",
+  "categories": ["test_failure"],
+  "files": {
+    "price.py": "def after_discount(cents, coupon):\n    return cents - coupon\n"
+  },
+  "checks": [
+    {
+      "kind": "python",
+      "code": "from price import after_discount\nassert after_discount(200, 50) == 150\nassert after_discount(50, 200) == 0\nassert after_discount(0, 0) == 0"
+    }
+  ]
+}
