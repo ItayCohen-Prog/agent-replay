@@ -1,0 +1,92 @@
+"""Playwright drives the production build using real API routes and a synthetic index."""
+
+import os
+import socket
+import subprocess
+from threading import Thread
+
+import pytest
+import uvicorn
+from replay_index import FIXTURE_SESSIONS, write_index
+
+from agent_replay.adapters import Imported
+from agent_replay.evals import load_suite, load_task
+from agent_replay.history import record
+from agent_replay.runner import run_suite
+from session_viewer.config import Config
+from session_viewer.server import create_app
+
+
+@pytest.mark.skipif(not os.getenv("REPLAY_CHROMIUM"), reason="requires built web assets and Chromium")
+def test_browser(tmp_path, monkeypatch):
+    cfg = Config(data_dir=tmp_path, archive_dir=tmp_path / "archive")
+    monkeypatch.setenv("AGENT_REPLAY_HOME", str(tmp_path / "ledger"))
+    sessions = [
+        {
+            "id": "fixture-price",
+            "source": "cursor",
+            "title": "Apply the coupon floor",
+            "model": "local-fixture",
+            "messages": [
+                ("user", "Floor discounted prices at zero."),
+                ("tool_result", "FAILED test_price.py::test_floor — expected 0, got -150"),
+                {"kind": "output", "text": "Updated the function.", "final": True},
+            ],
+        },
+        {
+            "id": "fixture-dates",
+            "source": "t3",
+            "title": "Keep the timezone on exported dates",
+            "model": "local-fixture",
+            "messages": [
+                ("user", "Preserve the timezone on export."),
+                ("tool_result", "AssertionError: expected UTC offset in exported CSV"),
+                ("tool_result", "exit code 1"),
+                {"kind": "output", "text": "Export ready", "final": True},
+            ],
+        },
+        *[
+            {
+                "id": f"fixture-good-{n}",
+                "source": "gemini",
+                "messages": [
+                    ("user", "Check formatting."),
+                    {"kind": "output", "text": "Looks good", "final": True},
+                ],
+            }
+            for n in range(6)
+        ],
+    ]
+    write_index(cfg.db_path, [*FIXTURE_SESSIONS, *sessions])
+    task = tmp_path / "sample.json"
+    task.write_text(
+        '{"version":1,"id":"status","prompt":"Reply with ok","checks":[{"kind":"contains","needles":["ok"]}]}'
+    )
+    candidate = tmp_path / "example.json"
+    candidate.write_text('{"output":"ok","latency_ms":750,"cost_usd":0.002}')
+    record(run_suite(load_suite(task), Imported(candidate)))
+    config = uvicorn.Config(create_app(cfg), log_level="error", ws="none")
+    server = uvicorn.Server(config)
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        server_thread = Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
+        server_thread.start()
+        download = tmp_path / "download.json"
+        try:
+            subprocess.run(
+                [
+                    "node",
+                    "web/tests/replay.mjs",
+                    f"http://127.0.0.1:{listener.getsockname()[1]}",
+                    str(download),
+                ],
+                check=True,
+                timeout=60,
+            )
+        finally:
+            server.should_exit = True
+            server_thread.join(timeout=10)
+    saved = load_task(download)
+    assert saved.checks[0].needles == ["Verified"]
+    assert saved.source_session_id == "codex:fixture-tests"
