@@ -396,7 +396,8 @@ class Indexer:
                       s.model
                FROM messages m JOIN sessions s ON s.id = m.link_session
                WHERE m.kind = 'agent' AND m.direction IN ('in', 'reply') AND m.model IS NULL
-                 AND m.author_kind = 'model' AND s.model IS NOT NULL"""
+                 AND m.author_kind = 'model' AND s.model IS NOT NULL
+                 AND s.models NOT IN ('', '[]')  -- a mutable session default names no turn"""
         ).fetchall()
         updates = []
         for mid, direction, out_model, linked_model in rows:

@@ -344,7 +344,7 @@ def _with_run_status(timeline, runs):
 class T3Source(Source):
     name = SRC
     label = "T3 Code"
-    parser_version = 26
+    parser_version = 27
     incremental = False
 
     def watch_paths(self):
@@ -664,6 +664,7 @@ class T3Source(Source):
             updated_at=parse_ts(thread.get("updated_at")),
             t3_thread_id=tid,
             provider_instance=instance,
+            model=ms.get("model"),  # shown only when no turn names its own model
             default_model=ms.get("model"),
             model_options=ms.get("options"),
             native_sessions=[f"{NATIVE_PREFIX.get(n['driver'], n['driver'])}:{n['nativeId']}" for n in natives],

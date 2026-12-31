@@ -985,3 +985,37 @@ def test_changing_thread_defaults_cannot_relabel_an_existing_task(env, source):
             assert task.model is None and task.prompt == "Second task"
             tasks.append(task.fingerprint())
     assert tasks[0] == tasks[1]
+
+
+@pytest.mark.parametrize("path", ["cursor/ide/unlabelled.jsonl", "t3/threads/unlabelled.jsonl"])
+def test_unlabelled_sessions_keep_their_default_as_metadata_only(env, path):
+    from session_viewer.sources.cursor import CursorSource
+
+    conn, archive, tmp = env
+    if path.startswith("cursor"):
+        rows = [
+            {"rec": "composer", "id": "unlabelled", "modelConfig": {"modelName": "A"}},
+            {"rec": "bubble", "type": 1, "text": "Task", "bubbleId": "0"},
+            {"rec": "bubble", "type": 2, "bubbleId": "1", "tool": {"name": "lint", "status": "failed"}},
+        ]
+    else:
+        rows = [
+            {
+                "rec": "thread",
+                "thread_id": "unlabelled",
+                "payload": {"modelSelection": {"model": "A"}},
+            },
+            {"rec": "legacy_message", "role": "user", "text": "Task", "message_id": "0"},
+            {
+                "rec": "legacy_activity",
+                "kind": "runtime.error",
+                "activity_id": "1",
+                "summary": "Offline",
+            },
+        ]
+    write_jsonl(archive.path(path), rows)
+    index_paths(conn, archive, [T3Source(), CursorSource()], [path])
+    assert conn.execute("SELECT model, models FROM sessions").fetchone()[:] == ("A", "[]")
+    with closing(Index.open(tmp / "index.db")) as idx:
+        (session,) = mine_index(idx).sessions
+        assert all(hit.model is None for hit in session.hits)

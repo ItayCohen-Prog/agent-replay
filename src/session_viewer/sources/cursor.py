@@ -296,7 +296,7 @@ def store_meta(con: sqlite3.Connection) -> dict:
 class CursorSource(Source):
     name = SRC
     label = "Cursor"
-    parser_version = 15
+    parser_version = 16
 
     def is_incremental(self, rel: str) -> bool:
         # IDE composer files are append-only logs where a bubble's latest copy wins.
@@ -920,7 +920,7 @@ class CursorSource(Source):
                     parent_id=parent or fork, root_id=parent or fork or sid,
                     started_at=parse_ts(d.get("createdAt")), updated_at=parse_ts(d.get("lastUpdatedAt")),
                     mode=d.get("unifiedMode"), status=d.get("status"), subtitle=d.get("subtitle"),
-                    model_config=mc or None, subagent_type=d.get("subagentTypeName"), native_id=cid,
+                    model=mc.get("modelName"), model_config=mc or None, subagent_type=d.get("subagentTypeName"), native_id=cid,
                 )
                 if parent:
                     job.link(parent, sid, "subagent")
