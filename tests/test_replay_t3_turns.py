@@ -844,3 +844,46 @@ def test_empty_stopped_run_has_a_signal_but_cannot_borrow_a_neighboring_prompt(e
             for m in idx.messages(hit.session_id)
             if m["kind"] == "user"
         ] == ["A", "B"]
+
+
+@pytest.mark.parametrize("event", ["assistant_message", "run_interrupt_result", "run_interrupt_request"])
+@pytest.mark.parametrize("linked", [True, False])
+def test_t3_stop_without_terminal_run_status_retracts_only_this_turns_progress(env, event, linked):
+    conn, archive, tmp = env
+    path = "t3/threads/progress.jsonl"
+    rows = [{"rec": "thread", "thread_id": "progress"}]
+    if linked:
+        rows.append({"rec": "runs", "runs": [{"run_id": "a", "status": "completed"}, {"run_id": "b"}]})
+    for i, (rid, kind, status, payload) in enumerate(
+        [
+            ("a", "user_message", "completed", {"text": "Check one"}),
+            ("a", "assistant_message", "completed", {"text": "All done."}),
+            ("b", "user_message", "completed", {"text": "Check two"}),
+            ("b", "assistant_message", "completed", {"text": "I will run tests."}),
+            (
+                "b",
+                event,
+                "failed" if event == "assistant_message" else "completed",
+                {"title": "Stopped", "text": "Partial output."},
+            ),
+        ]
+    ):
+        rows.append(
+            {
+                "rec": "item",
+                "id": str(i),
+                "ordinal": i,
+                "run_id": rid if linked else None,
+                "type": kind,
+                "status": status,
+                "p": payload,
+            }
+        )
+    write_jsonl(archive.path(path), rows)
+    index_paths(conn, archive, [T3Source()], [path])
+    with closing(Index.open(tmp / "index.db")) as idx:
+        report = mine_index(idx)
+        assert report.hit_counts == {"turn_aborted": 1, "incomplete": 1}
+        assert all(h.prompt_seq == 2 for h in report.sessions[0].hits)
+        finals = [m["final"] for m in idx.messages("t3:progress") if m["kind"] == "output"]
+        assert finals == ([1, 0, 0] if event == "assistant_message" else [1, 0])

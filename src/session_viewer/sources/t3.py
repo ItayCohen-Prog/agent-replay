@@ -344,7 +344,7 @@ def _with_run_status(timeline, runs):
 class T3Source(Source):
     name = SRC
     label = "T3 Code"
-    parser_version = 24
+    parser_version = 25
     incremental = False
 
     def watch_paths(self):

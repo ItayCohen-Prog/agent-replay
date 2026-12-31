@@ -177,6 +177,14 @@ class Indexer:
                 self.conn.execute("UPDATE messages SET final=0 WHERE id=?", (prev,))
             self.conn.execute("UPDATE messages SET final=1 WHERE id=?", (new_id,))
             self._last_output[sid] = new_id
+        elif m.kind == "event" and m.tool in ("run_status", "run_interrupt_request", "run_interrupt_result"):
+            # The run may stop after an apparently complete progress update.
+            # Retract only this turn's candidate. A later answer can still
+            # become final if the agent recovers after the interruption.
+            prev = self._last_output.get(sid)
+            if prev:
+                self.conn.execute("UPDATE messages SET final=0 WHERE id=?", (prev,))
+            self._last_output[sid] = None
         elif (m.kind == "user" or (m.kind == "agent" and m.direction == "in")
               or (m.kind == "event" and m.tool == "missing_prompt")):
             self._last_output[sid] = None
