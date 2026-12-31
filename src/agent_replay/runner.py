@@ -45,7 +45,6 @@ def _grade(
             "Candidate conflicts with starting workspace or exceeds limits",
         )
         return
-    failed = []
     for i, check in enumerate(task.checks, 1):
         if isinstance(check, ContainsGrader):
             answer = submission.output.casefold()
@@ -65,12 +64,12 @@ def _grade(
             if status not in ("pass", "fail"):
                 raise ExecutionError("unexpected verifier result")
             ok = status == "pass"
-        if ok:
-            trial.passed_checks += 1
-        else:
-            failed.append(f"#{i} {check.kind}")
-    trial.status = "fail" if failed else "pass"
-    trial.detail = "Failed " + ", ".join(failed) if failed else "All checks passed"
+        if not ok:
+            # The outcome is final. A later timeout must not erase this failure.
+            trial.status, trial.detail = "fail", f"Failed #{i} {check.kind}"
+            return
+        trial.passed_checks += 1
+    trial.status, trial.detail = "pass", "All checks passed"
 
 
 def _trial(task, attempt, variant, files, adapter, sandbox) -> Trial:

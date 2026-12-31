@@ -142,3 +142,27 @@ def test_mixed_suite_ignores_unrelated_runtime_requirements(tmp_path, monkeypatc
     assert status == 0 and len(requests) == 2
     result = json.loads(capsys.readouterr().out)
     assert list(result["tasks"]) == ["improve"] and result["engine"] is None
+
+
+def test_first_failure_cannot_be_overwritten_by_later_verifier_errors():
+    from agent_replay.evals import PythonGrader
+
+    class Verifier:
+        engine = image = "fixture"
+        timeout = 1
+        calls = 0
+
+        def run(self, **request):
+            self.calls += 1
+            if request["files"]["a"] != "correct":
+                raise TimeoutError("missing prerequisite")
+            return b'"pass"'
+
+    pair = task("improve")
+    pair.checks = [pair.checks[1], PythonGrader(code="assert True")]
+    verifier = Verifier()
+    run = run_suite([pair], Fixture(), sandbox=verifier, rule=Category.TEST_FAILURE)
+    assert verifier.calls == 1
+    assert run["comparison"]["improved"] == 1
+    assert run["trials"][0]["detail"] == "Failed #1 file"
+    assert run["summary"]["baseline"]["success_rate"] == 0
