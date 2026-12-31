@@ -128,7 +128,9 @@ def runs(args):
 def mcp(args):
     from .mcp_server import serve_stdio
 
-    serve_stdio()
+    serve_stdio(
+        suite=args.suite, agent=args.agent, engine=args.engine, image=args.image, timeout=args.timeout
+    )
 
 
 def parser():
@@ -158,7 +160,7 @@ def parser():
             p.add_argument("--recent", type=positive, help="scan only N most recently updated sessions")
         if name in {"extract", "suggest"}:
             p.add_argument("--repo", type=Path, default=Path.cwd() if name == "extract" else None)
-        if name == "run":
+        if name in {"run", "mcp"}:
             p.add_argument("--engine", choices=["docker", "podman"])
             p.add_argument(
                 "--image", default=DEFAULT_IMAGE, help="trusted local image containing python3"
@@ -216,6 +218,11 @@ def parser():
             p.add_argument("--no-save", action="store_true")
         elif name == "runs":
             p.add_argument("id", nargs="?")
+        elif name == "mcp":
+            p.add_argument(
+                "--suite", type=Path, help="explicitly enable offline runs for this reviewed suite"
+            )
+            p.add_argument("--agent", type=Path, help="fixed offline adapter for MCP runs")
     return ap
 
 
