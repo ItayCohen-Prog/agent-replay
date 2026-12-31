@@ -984,3 +984,55 @@ def test_t3_message_only_prompt_stays_with_its_run(env, clock):
         task = extract_task(idx, "t3:fixture-mixed", seq=4)
         assert (task.prompt, task.model) == ("Run the failing test", "second")
         assert idx.turn_model("t3:fixture-mixed", 0) == "first"
+
+
+def test_codex_exit_codes_survive_structured_and_serialized_outputs(env):
+    conn, archive, tmp = env
+    tid = "aaaa0000-0000-7000-8000-000000000007"
+    rel = f"codex/sessions/2026/10/01/rollout-2026-10-01T10-00-00-{tid}.jsonl"
+    results = [
+        {"output": "lint diagnostics", "metadata": {"exit_code": 1, "duration_seconds": 0.01}},
+        {"output": "lint diagnostics", "exit_code": 2},
+        {"stdout": "", "stderr": "lint diagnostics", "exitCode": -9},
+        {"output": "lint diagnostics", "metadata": {"exit_code": 0}},
+        {"output": "lint diagnostics", "exitCode": "0"},
+    ]
+    rows = [
+        {"type": "session_meta", "payload": {"id": tid}},
+        {
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "role": "user",
+                "content": [{"type": "input_text", "text": "Check lint"}],
+            },
+        },
+    ]
+    for i, out in enumerate(results + [json.dumps(r) for r in results]):
+        rows.append(
+            {
+                "type": "response_item",
+                "payload": {"type": "function_call_output", "call_id": f"c{i}", "output": out},
+            }
+        )
+    rows.append(
+        {
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "role": "assistant",
+                "content": [{"type": "output_text", "text": "Done"}],
+            },
+        }
+    )
+    write_jsonl(archive.path(rel), rows)
+    index_paths(conn, archive, [CodexSource()], [rel])
+    with closing(Index.open(tmp / "index.db")) as idx:
+        report = mine_index(idx)
+        assert report.hit_counts == {"tool_error": 6}
+        hits = report.sessions[0].hits
+        assert [h.seq for h in hits] == [1, 2, 3, 6, 7, 8]
+        assert all("lint diagnostics" in h.evidence for h in hits)
+        assert all(
+            h.evidence.startswith(f"[exit {code}]") for h, code in zip(hits[:3], [1, 2, -9], strict=True)
+        )

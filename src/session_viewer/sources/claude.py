@@ -21,7 +21,7 @@ from pathlib import Path
 import orjson
 
 from ..archive import MirrorRoot
-from ..model import Msg, json_text, parse_ts, to_text, tool_status_text
+from ..model import Msg, json_text, parse_ts, to_text, tool_exit_code, tool_status_text
 from .base import HostImport, ParseJob, Source, home
 
 SRC = "claude-code"
@@ -410,7 +410,10 @@ class ClaudeSource(Source):
                 if call == "agent" and tur.get("agentId"):
                     child = f"claude:{self._native(sid)}:{tur['agentId']}"
                 status = "error" if b.get("is_error") else tur.get("status")
-                if tool_status_text("", status):
+                code = tool_exit_code(tur, b)
+                if code:
+                    text = f"[exit {code}]\n{text}".rstrip()
+                if code or tool_status_text("", status):
                     tool = {"cli": "Bash", "agent": "Agent"}.get(call, "error")
                     job.message(sid, Msg("tool_result", tool_status_text(text, status), f"res:{tid}",
                                          author_kind="tool", tool=tool, link_session=child, **common))

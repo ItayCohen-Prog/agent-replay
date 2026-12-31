@@ -24,7 +24,7 @@ from pathlib import Path
 import orjson
 
 from ..archive import MirrorRoot
-from ..model import Msg, json_text, parse_ts, provider_for_model, to_text
+from ..model import Msg, json_text, parse_ts, provider_for_model, to_text, tool_exit_code, tool_status_text
 from .base import ExportContext, HostImport, ParseJob, Source, home
 
 SRC = "codex"
@@ -83,7 +83,7 @@ def strip_envelope(text: str) -> str:
 class CodexSource(Source):
     name = SRC
     label = "Codex"
-    parser_version = 9
+    parser_version = 10
 
     def mirror_roots(self) -> list[MirrorRoot]:
         return self._roots(home(".codex"), SRC)
@@ -506,10 +506,19 @@ class CodexSource(Source):
         if pt in ("custom_tool_call_output", "function_call_output", "local_shell_call_output", "tool_search_output"):
             call_id = p.get("call_id") or pid or nid
             out = p.get("output")
-            failed = isinstance(out, dict) and (out.get("isError") is True or out.get("is_error") is True)
+            failed = False
             if isinstance(out, dict):
-                out = out.get("content") or out.get("output") or json_text(out)
-            text = to_text(out)
+                failed = out.get("isError") is True or out.get("is_error") is True
+                body = out.get("content") or out.get("output") or out.get("stdout")
+                if body is not None or out.get("stderr"):
+                    text = "\n".join(filter(None, (to_text(body), to_text(out.get("stderr")))))
+                else:
+                    text = to_text(out)
+                text = tool_status_text(text, out.get("status"))
+            else:
+                text = to_text(out)
+            if code := tool_exit_code(out, p):
+                text = f"[exit {code}]\n{text}".rstrip()
             job.message(sid, Msg("tool_result", text, f"res:{call_id}", author_kind="tool",
                                  tool="error" if failed else None, **base))
             return

@@ -177,6 +177,23 @@ def to_text(value) -> str:
         return str(value)
 
 
+def tool_exit_code(*records) -> int | None:
+    """Find a nonzero process exit before a result envelope is flattened for display."""
+    for record in records:
+        if not isinstance(record, dict):
+            continue
+        for data in (record, record.get("metadata")):
+            if not isinstance(data, dict):
+                continue
+            for key in ("exit_code", "exitCode"):
+                code = data.get(key)
+                if isinstance(code, str) and re.fullmatch(r"-?[0-9]{1,10}", code):
+                    code = int(code)
+                if type(code) is int and code:
+                    return code
+    return None
+
+
 def tool_status_text(text: str, status: str | None) -> str:
     """Keep a terminal tool failure even if there was no result or stderr."""
     status = str(status or "").lower()

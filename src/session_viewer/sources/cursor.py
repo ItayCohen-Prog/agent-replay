@@ -33,7 +33,7 @@ from urllib.parse import unquote, urlparse
 import orjson
 
 from ..archive import MirrorRoot
-from ..model import Msg, json_text, parse_ts, to_text, tool_status_text
+from ..model import Msg, json_text, parse_ts, to_text, tool_exit_code, tool_status_text
 from .base import ExportContext, HostImport, ParseJob, Source, home
 
 SRC = "cursor"
@@ -292,7 +292,7 @@ def store_meta(con: sqlite3.Connection) -> dict:
 class CursorSource(Source):
     name = SRC
     label = "Cursor"
-    parser_version = 6
+    parser_version = 7
 
     def is_incremental(self, rel: str) -> bool:
         # IDE composer files are append-only logs where a bubble's latest copy wins.
@@ -1234,7 +1234,8 @@ def _tool_outcome(item: dict) -> tuple[str, bool]:
     res = item.get("result")
     text = _result_text(res)
     failed = False
-    for data in (item, res):
+    value = res.get("value") if isinstance(res, dict) else None
+    for data in (item, res, value):
         if not isinstance(data, dict):
             continue
         status = data.get("status")
@@ -1245,6 +1246,8 @@ def _tool_outcome(item: dict) -> tuple[str, bool]:
             text = tool_status_text(text, status)
     if item.get("error"):
         text = f"[error] {json_text(item['error'])}\n{_result_text(res)}".rstrip()
+    if code := tool_exit_code(item, res, value):
+        return f"[exit {code}]\n{text}".rstrip(), True
     return text, failed
 
 

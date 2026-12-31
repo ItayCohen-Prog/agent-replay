@@ -24,7 +24,7 @@ from pathlib import Path
 
 import orjson
 
-from ..model import Msg, json_text, parse_ts, provider_for_model, to_text, tool_status_text
+from ..model import Msg, json_text, parse_ts, provider_for_model, to_text, tool_exit_code, tool_status_text
 from .base import ExportContext, HostImport, ParseJob, Source, home
 
 SRC = "t3"
@@ -564,11 +564,10 @@ class T3Source(Source):
         elif typ == "command_execution":
             job.message(sid, Msg("tool_call", ip.get("input") or "", nid, tool="shell", **mk, **base))
             out = ip.get("output")
-            code = ip.get("exitCode")
-            failed = code not in (None, 0, "0", "")
-            if out or failed or failure:
+            code = tool_exit_code(ip, out)
+            if out or code or failure:
                 text = out if isinstance(out, str) else to_text(out)
-                if failed:
+                if code:
                     text = f"[exit {code}]" + (f"\n{text}" if text else "")
                 job.message(sid, Msg("tool_result", tool_status_text(text, status), f"{nid}:out",
                                      author_kind="tool", tool="shell", **base))
@@ -591,10 +590,13 @@ class T3Source(Source):
             else:
                 job.message(sid, Msg("tool_call", json_text(inp), nid, tool=name, **mk, **base))
             out = ip.get("output")
-            if out is not None or failure:
+            code = tool_exit_code(ip, out)
+            if out is not None or failure or code:
                 text = to_text(out.get("content") if isinstance(out, dict) and "content" in out else out)
                 if isinstance(out, dict) and (out.get("isError") is True or out.get("is_error") is True):
                     text = f"[error] {text}".rstrip()
+                if code:
+                    text = f"[exit {code}]\n{text}".rstrip()
                 job.message(sid, Msg("tool_result", tool_status_text(text, status), f"{nid}:out",
                                      author_kind="tool", tool=name, **base))
         elif typ == "subagent":
