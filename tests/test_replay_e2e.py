@@ -27,7 +27,7 @@ def cli(tmp, *args, status=0):
         },
     )
     assert result.returncode == status, result.stderr + result.stdout
-    if "--endpoint" in args:
+    if "--endpoint" in args and "--allow-send" not in args:
         assert "--allow-send" in result.stderr
     return result.stdout
 
@@ -96,3 +96,91 @@ def test_real_controls_and_config_comparison(tmp_path):
     assert good["comparison"]["unchanged"] == 1
     assert good["summary"]["baseline"]["pass"] == good["summary"]["proposed"]["pass"] == 1
     assert good["image"] and good["tasks"] == bad["tasks"]
+
+
+def test_chat_http_contract_and_provider_error(tmp_path, monkeypatch):
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from threading import Thread
+
+    # Use a real loopback socket, with no user credentials and no paid request.
+    monkeypatch.setenv("AGENT_REPLAY_API_KEY", "fixture-key")
+    received = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            received.append((body, self.headers["Authorization"]))
+            if len(received) == 2:
+                self.send_error(429, "never persist this string")
+                return
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(
+                json.dumps(
+                    {
+                        "model": "fixture-served-snapshot",
+                        "usage": {"prompt_tokens": 12, "completion_tokens": 4},
+                        "choices": [
+                            {
+                                "message": {
+                                    "content": json.dumps({"output": "sample answer", "cost_usd": 999})
+                                }
+                            }
+                        ],
+                    }
+                ).encode()
+            )
+
+    path = tmp_path / "case.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "id": "chat",
+                "source_session_id": "private-origin",
+                "prompt": "Solve this",
+                "files": {"a": "hello"},
+                "checks": [{"kind": "contains", "needles": ["sample"]}],
+            }
+        )
+    )
+    with HTTPServer(("127.0.0.1", 0), Handler) as http:
+        thread = Thread(target=http.serve_forever, daemon=True)
+        thread.start()
+        try:
+            run = json.loads(
+                cli(
+                    tmp_path,
+                    "run",
+                    path,
+                    "--model",
+                    "fixture-alias",
+                    "--allow-send",
+                    "--endpoint",
+                    f"http://127.0.0.1:{http.server_port}/v1/chat/completions",
+                    "--rates",
+                    "1",
+                    "2",
+                    "--repeat",
+                    "2",
+                    "--json",
+                    status=2,
+                )
+            )
+        finally:
+            http.shutdown()
+            thread.join()
+    assert len(received) == 2
+    payload, key = received[0]
+    assert key == "Bearer fixture-key"
+    assert json.loads(payload["messages"][1]["content"]) == {
+        "prompt": "Solve this",
+        "files": {"a": "hello"},
+    }
+    assert "private-origin" not in str(payload) and "sample" not in str(payload)
+    assert run["adapter"] == "fixture-alias"
+    assert run["trials"][0]["served_model"] == "fixture-served-snapshot"
+    assert run["trials"][0]["cost_usd"] == 0.00002
+    assert run["trials"][1]["detail"] == "provider returned HTTP 429"
+    assert run["summary"]["baseline"]["cost_samples"] == 1
+    assert "fixture-key" not in str(run) and "never persist" not in str(run)

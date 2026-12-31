@@ -75,6 +75,9 @@ class Submission(Contract):
     files: Files = Field(default_factory=dict)
     cost_usd: float | None = Field(default=None, ge=0, le=1e8)
     latency_ms: int | None = Field(default=None, ge=0, le=86_400_000)
+    served_model: str | None = Field(default=None, min_length=1, max_length=200)
+    input_tokens: int | None = Field(default=None, ge=0, le=10**10)
+    output_tokens: int | None = Field(default=None, ge=0, le=10**10)
 
     @model_validator(mode="after")
     def valid(self):
@@ -99,7 +102,7 @@ class EvalTask(Contract):
     @model_validator(mode="after")
     def valid(self):
         validate_tree(self.files)
-        if len(self.model_dump_json(indent=2).encode()) > MAX_BYTES:
+        if len(self.model_dump_json(indent=2).encode()) >= MAX_BYTES:
             raise ValueError("task exceeds 2 MiB")
         return self
 

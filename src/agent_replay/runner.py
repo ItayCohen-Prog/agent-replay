@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 
 from .adapters import Adapter, Imported
 from .evals import ContainsGrader, EvalTask, FileGrader, PythonGrader, Submission, validate_tree
+from .index import excerpt
 from .sandbox import ExecutionError, Sandbox
 from .suggestions import RULES, TARGETS, proposed_file
 from .taxonomy import FailureCategory
@@ -24,6 +25,9 @@ class Trial:
     status: str = "error"
     latency_ms: int | None = None
     cost_usd: float | None = None
+    served_model: str | None = None
+    input_tokens: int | None = None
+    output_tokens: int | None = None
     elapsed_ms: int = 0
     passed_checks: int = 0
     detail: str = ""
@@ -69,6 +73,9 @@ def _trial(task, attempt, variant, files, adapter, sandbox) -> Trial:
             else round((time.monotonic() - start) * 1000)
         )
         trial.cost_usd = answer.cost_usd
+        trial.served_model = excerpt(answer.served_model) or None
+        trial.input_tokens = answer.input_tokens
+        trial.output_tokens = answer.output_tokens
         _grade(task, answer, files, sandbox, trial)
     except TimeoutError as e:
         trial.status = "timeout"
@@ -92,6 +99,7 @@ def summarize(trials: list[Trial]) -> dict:
         graded=graded,
         success_rate=counts["pass"] / graded if graded else None,
         median_latency_ms=statistics.median(latencies) if latencies else None,
+        latency_samples=len(latencies),
         known_cost_usd=round(sum(costs), 10) if costs else None,
         cost_samples=len(costs),
     )
@@ -153,7 +161,8 @@ def run_suite(
     return dict(
         id=uuid.uuid4().hex,
         started_at=started,
-        adapter=adapter.name,
+        adapter=excerpt(adapter.name),
+        rates_per_million=getattr(adapter, "rates", None),
         adapter_hash=adapter.fingerprint,
         tasks={t.id: t.fingerprint() for t in tasks},
         image=sandbox.image if sandbox else None,

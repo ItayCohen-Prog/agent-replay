@@ -65,7 +65,10 @@ class Chat:
     def __init__(
         self, endpoint: str, model: str, timeout: int, rates: tuple[float, float] | None = None
     ):
-        url = httpx.URL(endpoint)
+        try:
+            url = httpx.URL(endpoint)
+        except httpx.InvalidURL:
+            raise ValueError("invalid provider endpoint") from None
         if (
             (
                 url.scheme != "https"
@@ -123,19 +126,33 @@ class Chat:
             # Model-generated cost and time fields are untrusted. Only use provider counters.
             cost = None
             usage = result.get("usage") or {}
-            if self.rates and all(
+            counters = all(
                 type(usage.get(k)) is int and usage[k] >= 0
                 for k in ("prompt_tokens", "completion_tokens")
-            ):
+            )
+            if self.rates and counters:
                 cost = (
                     usage["prompt_tokens"] * self.rates[0] + usage["completion_tokens"] * self.rates[1]
                 ) / 1_000_000
             return Submission(
-                output=payload.get("output", ""), files=payload.get("files", {}), cost_usd=cost
+                output=payload.get("output", ""),
+                files=payload.get("files", {}),
+                cost_usd=cost,
+                served_model=result.get("model"),
+                input_tokens=usage["prompt_tokens"] if counters else None,
+                output_tokens=usage["completion_tokens"] if counters else None,
             )
         except httpx.TimeoutException:
             raise TimeoutError("provider timed out") from None
         except httpx.HTTPStatusError as e:
             raise ExecutionError(f"provider returned HTTP {e.response.status_code}") from None
-        except (httpx.HTTPError, ValueError, TypeError, IndexError, AttributeError, KeyError):
+        except (
+            httpx.HTTPError,
+            ValueError,
+            TypeError,
+            IndexError,
+            AttributeError,
+            KeyError,
+            OverflowError,
+        ):
             raise ExecutionError("invalid provider response or connection error") from None
