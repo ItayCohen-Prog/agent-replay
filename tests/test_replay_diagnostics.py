@@ -728,3 +728,41 @@ def test_t3_completed_wrapper_keeps_structured_failure_flags(env, kind):
         report = mine_index(idx)
         assert report.hit_counts == {"tool_error": 4}
         assert all("diagnostic" in hit.evidence for hit in report.sessions[0].hits)
+
+
+@pytest.mark.parametrize("echo", [True, False])
+def test_gemini_can_split_stdout_and_stderr_between_response_and_display(env, echo):
+    from session_viewer.sources.gemini import GeminiSource
+
+    conn, archive, tmp = env
+    rel = "gemini/tmp/fixture/chats/session-test-00000011.json"
+    output = "checking coupon"
+    display = {"stderr": "go test ./...\n--- FAIL: TestCoupon (0.00s)\nFAIL\nexit status 1"}
+    if echo:
+        display["stdout"] = output
+    call = {
+        "name": "run_shell_command",
+        "status": "error",
+        "result": [{"functionResponse": {"response": {"output": output}}}],
+        "resultDisplay": display,
+    }
+    write_jsonl(
+        archive.path(rel),
+        [
+            {
+                "sessionId": "fixture",
+                "messages": [
+                    {"type": "user", "content": "Check coupons"},
+                    {"type": "gemini", "toolCalls": [call]},
+                    {"type": "gemini", "content": "Done."},
+                ],
+            }
+        ],
+    )
+    index_paths(conn, archive, [GeminiSource()], [rel])
+    with closing(Index.open(tmp / "index.db")) as idx:
+        report = mine_index(idx)
+        assert report.hit_counts == {"tool_error": 1, "test_failure": 1}
+        assert "test_failure" in extract_task(idx, "gemini:fixture").categories
+        for hit in report.sessions[0].hits:
+            assert hit.evidence.count(output) == 1 and "TestCoupon" in hit.evidence

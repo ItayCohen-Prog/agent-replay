@@ -35,7 +35,7 @@ def _include(rel: str) -> bool:
 class GeminiSource(Source):
     name = SRC
     label = "Gemini CLI"
-    parser_version = 6
+    parser_version = 7
     incremental = False  # the CLI rewrites the whole file
 
     def mirror_roots(self) -> list[MirrorRoot]:
@@ -137,7 +137,15 @@ class GeminiSource(Source):
                 code = code or tool_exit_code(resp, result)
                 status = status or tool_failure_status(resp, result)
                 out_parts.append(diagnostic_channels(resp) or to_text(resp))
-        output = "\n".join(p for p in out_parts if p) or diagnostic_channels(display) or to_text(display)
+        # The display projection can carry stderr even when the function
+        # response contains stdout. Keep both without duplicating echoes.
+        output = "\n".join(p for p in out_parts if p)
+        details = diagnostic_channels(display) or to_text(display)
+        if details and details not in output:
+            if output and details.startswith(output + "\n"):
+                output = details
+            else:
+                output = "\n".join(filter(None, (output, details)))
         tbase = {**base, "ts": parse_ts(tc.get("timestamp")) or base["ts"]}
         if output.startswith("Subagent '"):
             # Gemini CLI sub-agents (cli_help, codebase_investigator, …) run as tools.
