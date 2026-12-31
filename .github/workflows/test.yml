@@ -1,19 +1,63 @@
-name: test
+name: Test Session Viewer and Agent Replay
 
 on:
   push:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  pytest:
-    runs-on: ubuntu-latest
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.13", "3.14"]
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          python-version: "3.13"
-      - name: Install
-        run: uv sync --group dev
-      - name: Test
-        run: uv run python -m pytest -q
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.12.7"
+          python-version: ${{ matrix.python }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install locked dependencies
+        run: |
+          uv sync --locked
+          npm ci --prefix web
+      - name: Check Replay source and build both packages
+        run: |
+          uv run --locked ruff check
+          uv run --locked ruff format --check
+          uv build
+          npm run build --prefix web
+      - name: Prepare the offline test runtime
+        run: |
+          image=docker.io/library/python@sha256:88310c082760d93ac7c74d579e95e53a4ab6ea52dd8901abc61a103daf488ac4
+          docker pull "$image"
+          docker tag "$image" docker.io/library/python:3.13-slim-bookworm
+          echo "REPLAY_CHROMIUM=$(command -v google-chrome)" >> "$GITHUB_ENV"
+          test -x "$(command -v google-chrome)"
+      - name: Test archive, CLI, sandbox, MCP and browser on synthetic data
+        env:
+          REPLAY_TEST_ENGINE: docker
+        run: uv run --locked pytest -q
+      - name: Verify the installed wheel away from the source tree
+        run: |
+          uv pip install --no-deps --reinstall dist/*.whl
+          cd "$RUNNER_TEMP"
+          "$GITHUB_WORKSPACE/.venv/bin/session-viewer" --help
+          "$GITHUB_WORKSPACE/.venv/bin/agent-replay" run "$GITHUB_WORKSPACE/examples/replay/tasks" \
+            --agent "$GITHUB_WORKSPACE/examples/replay/solver.py" --engine docker --no-save
