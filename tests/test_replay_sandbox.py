@@ -49,3 +49,37 @@ def test_limits_and_teardown():
             sandbox.run(role="solver", code=code, files={}, prompt="go")
         assert "private" not in str(outcome.value)
         assert not containers() - before
+
+
+def test_python_grading_separates_candidate_defects_from_broken_checks():
+    from pathlib import Path
+
+    from agent_replay.evals import PythonGrader, Submission, load_suite
+    from agent_replay.runner import run_suite
+
+    (task,) = load_suite(Path("examples/replay/tasks"))
+
+    class Answers:
+        name = fingerprint = "fixture"
+        candidates = iter(
+            [
+                "def after_discount(a,b): return max(0,a-b)",
+                "invalid python",
+                "def unrelated(): pass",
+                "def after_discount(a,b): return a / 0",
+            ]
+        )
+
+        def solve(self, prompt, files):
+            return Submission(files={"price.py": next(self.candidates)})
+
+    sandbox = Sandbox(os.environ["REPLAY_TEST_ENGINE"])
+    run = run_suite([task], Answers(), repeat=4, sandbox=sandbox)
+    assert [t["status"] for t in run["trials"]] == ["pass", "fail", "fail", "fail"]
+    assert run["summary"]["baseline"]["success_rate"] == 0.25
+
+    task.checks = [PythonGrader(code="raise RuntimeError('grader malfunction')")]
+    Answers.candidates = iter([""])
+    broken = run_suite([task], Answers(), sandbox=sandbox)
+    assert broken["trials"][0]["status"] == "error"
+    assert broken["summary"]["baseline"]["success_rate"] is None

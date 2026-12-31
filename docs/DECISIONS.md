@@ -78,7 +78,11 @@ reports increased cost and often worse success. Both effects are plausible.
 Propose small, evidence-linked rules for review. Never edit the user's config.
 Compare the same task and solver with and without the proposed rule, repeating
 trials and recording regressions, errors and costs. As in [Anthropic's guidance](https://www.anthropic.com/research/demystifying-evals-for-ai-agents),
-keep trial outcomes separate from harness failures. A small local comparison
+keep trial outcomes separate from harness failures. In Python checks, attribute
+exceptions in workspace code and imports from that code to the candidate.
+A syntax error in the verifier or failure entirely outside the workspace is
+a grader error unless the verifier explicitly raises an assertion. File and
+stack provenance are a heuristic for reviewed tests, not a security boundary. A small local comparison
 is descriptive. Validate on held-out tasks before adopting a rule.
 
 ## One protocol, host-specific packaging

@@ -4,7 +4,25 @@ import contextlib
 import json
 import os
 import sys
+import traceback
 from pathlib import Path
+
+
+def candidate_failure(error, workspace):
+    """Identify errors originating in the submitted tree, separate from grader defects."""
+
+    def local(filename):
+        return bool(
+            filename and Path(filename).is_absolute() and Path(filename).is_relative_to(workspace)
+        )
+
+    if isinstance(error, AssertionError):
+        return True
+    if isinstance(error, SyntaxError) and local(error.filename):
+        return True
+    if isinstance(error, ImportError) and local(error.path):
+        return True  # e.g. missing function in a workspace module
+    return any(local(frame.f_code.co_filename) for frame, _ in traceback.walk_tb(error.__traceback__))
 
 
 def main():
@@ -24,13 +42,17 @@ def main():
             {"__name__": "__main__", "prompt": request["prompt"], "files": request["files"]},
         )
     else:
+        workspace = Path.cwd()
+        check = compile(request["code"], "<check>", "exec")
         with contextlib.redirect_stdout(sys.stderr):
             try:
                 exec(
-                    compile(request["code"], "<check>", "exec"),
+                    check,
                     {"__name__": "__main__", "output": request["output"]},
                 )
-            except AssertionError:
+            except Exception as error:
+                if not candidate_failure(error, workspace):
+                    raise
                 result = "fail"
             else:
                 result = "pass"
