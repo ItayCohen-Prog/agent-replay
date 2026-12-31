@@ -143,3 +143,16 @@ Turns inside sessions, positioned around their session's dot (omit `session_id` 
    "subtopic": 0, "first_seq": 0, "last_seq": 0}],
  "subtopics": [{"session_id": "…", "idx": 0, "label": "…", "x": 0, "y": 0, "size": 0}]}
 ```
+
+## Agent Replay
+
+These GET routes use the same host policy and configured index as Session Viewer. They never launch an agent, execute a check or modify a config file.
+
+| Route | Response |
+| --- | --- |
+| `/api/replay/report?source=codex&category=test_failure&recent=500&limit=20&offset=0` | `sessions_scanned`, `sessions_with_failures`, `by_category` (distinct sessions), `hit_counts`, `sources`, ranked `signals` with proposals, `matching` and paged `sessions` with up to 12 hits each |
+| `/api/replay/draft?session_id=codex%3Afixture-tests&seq=2` | A [version 1 draft](REPLAY.md#task-contract) with a masked prompt, no checks or starting files and a no-store cache directive |
+| `/api/replay/runs?limit=25` | `runs` in reverse start order, without individual trials or task hashes |
+| `/api/replay/runs/{run_id}` | One complete structured run, including per-trial outcomes and hashes |
+
+The report applies exact optional `source` and `project` filters before the recent window (1–2,000 sessions). The category narrows the returned evidence while preserving overview totals. Page size is 1–50. Run list size is 1–100. Missing indexes return 503 for archive queries. Unknown or hidden sessions and unknown runs return 404. Invalid ranges and turns return 422. Treat titles, excerpts, prompts and project paths as private.

@@ -1,0 +1,160 @@
+# Agent Replay field guide
+
+[Offline quick start](../README.md#try-it-without-an-archive-or-api-key) · [Plugin setup](../plugins/README.md) · [Design rationale](DECISIONS.md) · [HTTP API](API.md#agent-replay)
+
+Replay reads an existing Session Viewer index. Standalone tasks, scoring and run history also work on a machine with no archive, GPU or provider credentials. Use Linux, Python 3.13 or later and `uv sync --locked` from the checkout. Activate `.venv` or prefix the commands below with `uv run`. To update the local web UI from source, run `npm ci --prefix web && npm run build --prefix web` and restart the Session Viewer web process.
+
+## 1. Find an incident
+
+```sh
+agent-replay report --recent 500 --limit 10
+agent-replay report --source codex --category test_failure --json
+agent-replay suggest --project "$PROJECT" --minimum 2 --target claude --repo .
+```
+
+Set `PROJECT` to the exact indexed project. The CLI scans all visible sessions unless you set `--recent`. Hidden mirrors and inherited messages are excluded. The web UI and MCP use 500 recent sessions by default and cap the window at 2,000. Long-lived processes reuse a bounded in-memory cache keyed by index identity, session and content version. No embeddings, labeling calls or second collector are needed.
+
+| Signal | What triggered it |
+| --- | --- |
+| `test_failure` | Assertion failures or recognizable test runner summaries |
+| `tool_error` | Explicit error results, tracebacks or nonzero exit status |
+| `permission_denied` | Access failure in tool output |
+| `missing_path` | Missing file or directory diagnostics |
+| `user_correction` | A subsequent prompt asking to correct or retry work |
+| `api_error` | Provider errors, rate limits or error status events |
+| `turn_aborted` | Interruption, cancellation or aborted turn event |
+| `incomplete` | No final answer recorded after the last user turn |
+| `context_pressure` | A recorded context compaction |
+
+The rules mostly recognize English diagnostics. A failing test can be deliberate. A session can be in progress. A tool may print an error from documentation. Check the surrounding turns before acting. One message can match multiple signals. `by_category` counts affected sessions once per category and `hit_counts` counts every hit. The CLI shows the first 20 affected sessions by default, with four hits each in text or twelve in JSON. Use the reader for complete context.
+
+## 2. Define a regression
+
+From **Replay → Signals**, open a message number, review the request and choose **Create eval**. Edit the prompt and download a draft. A literal answer check is optional. Alternatively use a session ID and the **prompt_seq** field from the JSON report.
+
+```sh
+mkdir -p "$HOME/private-evals"
+agent-replay extract "$SESSION_ID" --seq "$PROMPT_SEQ" \
+  --repo "$REPO" --rev "$BASE_COMMIT" --file price.py \
+  --check "$HOME/check_discount.py" -o "$HOME/private-evals/discount.json"
+```
+
+For this example, prepare a check file that imports `after_discount` and asserts the cases in the [sample task](../examples/replay/tasks/discount.json). Select the commit from **before** the fix. Repeat `--file` for each required module, fixture or existing instruction file. Git blob reads do not check out a tree. Only committed regular UTF-8 files are supported. Symlinks, absolute paths, traversal and common credential filenames are rejected. File contents are copied exactly and can contain secrets. Check them yourself.
+
+Without `--seq`, extraction selects the prompt associated with the first replayable hit, falling back to the first user prompt. A user sequence selects that turn directly. A tool or event hit can also select its preceding prompt. For a correction, use its `prompt_seq` to capture the earlier request. Combine context from earlier turns manually if needed. Replay cannot recover an unrecorded worktree. The prompt comes from the index, subject to the parser's text cap and best-effort masking. CLI output files use exclusive creation and owner-only permissions. Keep downloaded tasks outside version control.
+
+### Task contract
+
+A suite is a single JSON task or a directory of 1–100 top-level JSON files with distinct IDs. This is a complete task that needs no container when graded against an imported answer.
+
+```json
+{
+  "version": 1,
+  "id": "health-contract",
+  "prompt": "Write ok followed by a newline to health.txt and reply with the endpoint path /health.",
+  "files": {},
+  "categories": ["user_correction"],
+  "checks": [
+    {"kind": "file", "path": "health.txt", "equals": "ok\n"},
+    {"kind": "contains", "needles": ["/health"]}
+  ]
+}
+```
+
+- IDs start with a letter or digit and allow letters, digits, dots, underscores and hyphens up to 80 characters. Optional provenance includes `source_session_id`, `prompt_seq`, `source`, `harness`, `model` and `commit`. Solvers only receive the prompt and starting files.
+- Checks are conjunctive. `contains` requires every literal substring, ignoring case. `file` checks exact final text including newlines. `python` runs a Python assertion script from the workspace with the answer available as `output`. Normal completion passes. An assertion failure fails. Other uncaught exceptions are errors. Assert expected exception behavior explicitly. Each Python check gets a new container. Use tests that allow all valid solutions.
+- A task with zero checks is a draft. The runner rejects drafts, unknown fields, unsafe paths and duplicate IDs. Maximums are 12 checks, 128 files, 1 MiB of JSON workspace, 2 MiB per input document and 128,000 characters per prompt or answer.
+- Exercise an unchanged or incorrect submission and a known-good one. If both pass or both fail, investigate the grader before comparing models. Tests share a process with any candidate modules they import. A deliberately adversarial module could interfere with the checks.
+
+## 3. Choose a solver
+
+### Imported results
+
+Any agent can produce a candidate. Save this example as `answer.json` alongside the preceding example saved as `health.json`.
+
+```json
+{"output":"GET /health","files":{"health.txt":"ok\n"},"latency_ms":750,"cost_usd":0.002}
+```
+
+```sh
+agent-replay run health.json --submission answer.json --json
+```
+
+The file map overlays complete new or modified UTF-8 files onto the starting snapshot. Deletions, binary data and file metadata are outside this format. Imported results score one task once. Time and cost are optional caller assertions. Omit unknown values. A solver may also supply `served_model`, `input_tokens` and `output_tokens`.
+
+### Offline agent
+
+```sh
+podman pull docker.io/library/python:3.13-slim-bookworm
+agent-replay run examples/replay/tasks --agent examples/replay/solver.py --repeat 3
+```
+
+The [sample solver](../examples/replay/solver.py) is a deterministic positive control. An adapter is a Python script running inside the operator's image in `/work`. It can read the starting files directly and gets `prompt` and `files` as globals. Invoke your offline program there, then print one candidate JSON object to stdout, including changed file contents. Local edits alone disappear when the container exits. No credentials, transcript, expected answers or test scripts are passed to the solver. A custom `--image` must contain `python3` and any required dependencies. Use separate, trusted images or machines for workloads with different trust requirements.
+
+### Model endpoint
+
+```sh
+agent-replay run examples/replay/tasks \
+  --endpoint http://127.0.0.1:8000/v1/chat/completions \
+  --model local-code --allow-send --repeat 3
+```
+
+This single-turn adapter targets an OpenAI-compatible chat completions API supporting JSON object responses. Supply a full URL. Only HTTPS and loopback HTTP are accepted. Set `AGENT_REPLAY_API_KEY` for a bearer token if required. Session Viewer's credentials are independent. Redirects and proxy environment variables are disabled. The host sends a format instruction, the reviewed prompt, model name and all starting files, including any proposed instructions, to the selected endpoint. Check provider data handling and fees before enabling this option. Each repeat and comparison variant issues a new request.
+
+Use `--rates INPUT OUTPUT` for estimated USD per million prompt and completion tokens. For example, `--rates 1 2` prices 12 input and four output tokens at $0.000020. These are illustrative rates. Special pricing, caching and provider discounts are outside the estimate. Unknown usage or missing rates yield unknown cost. Served model and counters come from response metadata when present. The model's generated text cannot supply a price.
+
+## 4. Test a rule
+
+```sh
+agent-replay suggest --target cursor --category test_failure --repo .
+agent-replay run examples/replay/tasks --agent examples/replay/solver.py \
+  --compare-rule test_failure --target codex --repeat 3
+agent-replay runs --limit 5
+agent-replay runs "$RUN_ID" --json
+```
+
+Choose `codex` for `AGENTS.md`, `claude` for `CLAUDE.md` or `cursor` for `.cursor/rules/agent-replay.mdc`. The suggestion shows session and sequence references. With `--repo` it previews a diff and skips existing rule text. Comparison selects tasks tagged with the chosen category. Include the actual starting instruction file in your snapshot for an existing project. If absent, the proposed variant creates it. Already-present rules are rejected. Only the in-memory task variant changes.
+
+Trial order alternates. Each matched pair is improved, regressed, unchanged or ungraded. The example solver ignores instruction files, so it should pass both arms. A real adapter must read the target file for the comparison to mean anything. Try held-out tasks and inspect cost and latency before adopting an edit.
+
+Success is passes divided by graded trials. Timeouts and harness errors are reported separately. With no graded trials success is unknown. Median latency covers completed solver calls, including sandbox startup for scripts. Per-trial elapsed time includes grading. Cost totals count known amounts only. CLI exit codes are 0 for all passing (proposed arm for comparisons), 1 for a failed check or invalid command input and 2 for runtime errors or timeouts. Argument parsing also uses 2 for usage errors.
+
+## Isolation and private data
+
+- CLI and MCP read `AGENT_REPLAY_DB`, then `SESSION_VIEWER_DATA_DIR/index.db`, then the configured Session Viewer index. HTTP uses the viewer's own configured index. Runs are saved to `agent-replay/runs.db` beside the index or `$AGENT_REPLAY_HOME/runs.db`. Set the same override in each process. Use `--no-save` for an ephemeral CLI run.
+- The ledger stores structured metrics, labels, per-trial outcomes, task and adapter hashes, image identity, pricing and proposed rule text. It omits prompts, outputs, candidate files, provider error bodies and credentials. Keep the exact tasks, agent code and image to reproduce a run. A provider alias or stochastic model can still change behavior.
+- Podman is preferred when present. Select `--engine docker` explicitly if needed. Images are resolved locally to immutable IDs before a run. No implicit pull or host execution fallback occurs. Each container runs non-root with no external networking, no host workspace mounts, a read-only root, temporary filesystems, no extra capabilities, one CPU, 256 MiB memory and 48 processes. Use a runtime with resource controls enabled. The default timeout is 30 seconds per container or provider operation, configurable from 1 to 600. Combined container output is limited to 2 MiB. Raw stdout and stderr are discarded after parsing.
+- Images and adapters are operator choices. Review tasks and code. Containers share a host kernel. For hostile code, use a separate disposable VM. The runner is for small regression fixtures, not faithful recreation of an entire interactive session.
+
+## Model Context Protocol
+
+`agent-replay mcp` speaks stdio. Use the [host instructions](../plugins/README.md) for installation. Keep tool access scoped to trusted clients.
+
+| Tool | Example arguments | Result |
+| --- | --- | --- |
+| `search_sessions` | `{"query":"coupon","limit":5}` | Matching visible metadata, without message bodies |
+| `failure_stats` | `{"source":"codex","recent":200}` | Distinct sessions, raw hits and rule proposals |
+| `list_failures` | `{"category":"test_failure"}` | Session references with evidence and prompt sequences |
+| `eval_runs` | `{"limit":5}` or `{"run_id":"…"}` | Summaries or up to 50 trials of a saved run |
+
+Only an operator can enable execution. Start the server with fixed absolute paths. Restart to reload task or solver changes.
+
+```sh
+agent-replay mcp --suite "$PWD/examples/replay/tasks" --agent "$PWD/examples/replay/solver.py"
+```
+
+This adds `list_evals` and `run_eval`. A call with `{"task_id":"discount-floor"}` runs one approved offline task and records its result. Calls cannot provide code, paths, URLs, environment variables or model credentials. The HTTP API has no execution route.
+
+## Verification
+
+```sh
+uv sync --locked
+uv run ruff check
+uv run ruff format --check
+npm ci --prefix web
+npm run build --prefix web
+REPLAY_TEST_ENGINE=podman REPLAY_CHROMIUM="$(command -v chromium)" uv run pytest -q
+uv build
+```
+
+Pull the Python image first. Without the two environment variables pytest skips the container and browser suites. CI enables both with Docker and Chrome. All archive fixtures are synthetic. The endpoint integration test uses loopback HTTP. No paid provider or live user profiles are needed.
