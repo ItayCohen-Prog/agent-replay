@@ -863,3 +863,75 @@ def test_cursor_sdk_terminal_error_takes_precedence_over_finished(env, prompt, c
             if not prompt:
                 with pytest.raises(ValueError, match="recorded request"):
                     extract_task(idx, abort.session_id)
+
+
+@pytest.mark.parametrize("recover", [True, False])
+def test_native_interruptions_end_an_unphased_progress_answer_across_collectors(env, recover):
+    from test_parsers import SID, _claude_main
+
+    from session_viewer.sources.claude import ClaudeSource
+    from session_viewer.sources.cursor import CursorSource
+
+    conn, archive, tmp = env
+    tid = "aaaa0000-0000-7000-8000-000000000026"
+    codex = f"codex/sessions/2026/10/01/rollout-2026-10-01T10-00-00-{tid}.jsonl"
+    claude = f"claude-code/projects/-home-x-proj/{SID}.jsonl"
+    cursor = "cursor/projects/proj/agent-transcripts/agent-xyz/agent-xyz.jsonl"
+    request = "Please run the tests"
+    progress = "I will check the build."
+    answer = "The tests pass."
+
+    def codex_event(kind, message=None):
+        return {"type": "event_msg", "payload": {"type": kind, "message": message}}
+
+    rows = _claude_main()
+    rows[0]["message"]["content"] = request
+    rows[1]["message"].update(
+        stop_reason="tool_use",
+        content=[
+            {"type": "text", "text": progress},
+            {"type": "tool_use", "name": "Bash", "id": "shell", "input": {"command": "pytest"}},
+        ],
+    )
+    rows[3]["message"]["content"] = "[Request interrupted by user for tool use]"
+    rows[3].pop("toolUseResult")
+    rows[4]["message"]["content"] = [{"type": "text", "text": answer}]
+    write_jsonl(archive.path(claude), [rows[0], rows[1]])
+    write_jsonl(
+        archive.path(codex),
+        [
+            {"type": "session_meta", "payload": {"id": tid}},
+            codex_event("user_message", request),
+            codex_event("agent_message", progress),
+        ],
+    )
+    write_jsonl(
+        archive.path(cursor),
+        [
+            {"role": "user", "message": {"content": f"<user_query>{request}</user_query>"}},
+            {"role": "assistant", "message": {"content": progress}},
+        ],
+    )
+    sources = [ClaudeSource(), CodexSource(), CursorSource()]
+    paths = [claude, codex, cursor]
+    index_paths(conn, archive, sources, paths)
+    # The stop arrives in the next incremental collection.
+    for path, stop, final in [
+        (codex, codex_event("turn_aborted"), codex_event("agent_message", answer)),
+        (claude, rows[3], rows[4]),
+        (
+            cursor,
+            {"type": "turn_ended", "status": "error", "error": "User aborted request"},
+            {"role": "assistant", "message": {"content": answer}},
+        ),
+    ]:
+        write_jsonl(archive.path(path), [stop, final] if recover else [stop], mode="ab")
+    index_paths(conn, archive, sources, paths)
+    with closing(Index.open(tmp / "index.db")) as idx:
+        report = mine_index(idx)
+        assert report.hit_counts == {"turn_aborted": 3} | ({} if recover else {"incomplete": 3})
+        for session in report.sessions:
+            assert [m["final"] for m in idx.messages(session.session_id) if m["kind"] == "output"] == (
+                [0, 1] if recover else [0]
+            )
+            assert extract_task(idx, session.session_id).prompt == request

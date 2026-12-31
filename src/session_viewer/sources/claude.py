@@ -113,7 +113,7 @@ def resolve_pastes(display: str, pasted: dict, paste_dir: Path | None) -> str:
 class ClaudeSource(Source):
     name = SRC
     label = "Claude Code"
-    parser_version = 8
+    parser_version = 9
 
     def mirror_roots(self) -> list[MirrorRoot]:
         return self._roots(home(".claude"), SRC)
@@ -477,7 +477,7 @@ class ClaudeSource(Source):
             job.message(sid, Msg("tool_result", text, uuid, author_kind="tool", tool="shell", **base))
             return
         if stripped.startswith("[Request interrupted"):
-            job.message(sid, Msg("event", text, uuid, author_kind="human", author="human", **base))
+            job.message(sid, Msg("event", text, uuid, author_kind="human", author="human", tool="run_status", **base))
             return
         if is_sub:
             # Nobody types into a sub-agent: later prompts come from the parent agent.

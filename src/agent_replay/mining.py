@@ -200,6 +200,9 @@ def _scan(index: Index, row) -> list[FailureHit]:
             if event in {"run_interrupt_request", "run_interrupt_result", "run_status"} or _ABORT.search(
                 text
             ):
+                # Older indexes can still mark progress before a stop as
+                # final. A later answer in the same turn can supersede it.
+                answered = False
                 categories.append(Category.TURN_ABORTED)
             if (
                 event in {"compaction", "context-compaction"}

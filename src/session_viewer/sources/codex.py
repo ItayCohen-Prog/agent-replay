@@ -99,7 +99,7 @@ def _tool_output(item: dict) -> tuple[str, bool]:
 class CodexSource(Source):
     name = SRC
     label = "Codex"
-    parser_version = 12
+    parser_version = 13
 
     def mirror_roots(self) -> list[MirrorRoot]:
         return self._roots(home(".codex"), SRC)
@@ -354,7 +354,8 @@ class CodexSource(Source):
                     text = to_text(p.get("message") or p.get("error") or et)
                     job.message(sid, Msg("event", text, nid, tool="error", **base))
                 elif et == "turn_aborted":
-                    job.message(sid, Msg("event", f"Turn aborted ({p.get('reason', 'interrupted')})", nid, **base))
+                    job.message(sid, Msg("event", f"Turn aborted ({p.get('reason', 'interrupted')})", nid,
+                                         tool="run_status", model=st.get("model"), **base))
                 elif et in ("user_message",) and not st.get("has_response_items"):
                     # Old CLI versions: only events carry the prompt.
                     text = p.get("message") or ""

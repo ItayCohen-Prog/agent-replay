@@ -293,7 +293,7 @@ def store_meta(con: sqlite3.Connection) -> dict:
 class CursorSource(Source):
     name = SRC
     label = "Cursor"
-    parser_version = 14
+    parser_version = 15
 
     def is_incremental(self, rel: str) -> bool:
         # IDE composer files are append-only logs where a bubble's latest copy wins.
@@ -782,9 +782,12 @@ class CursorSource(Source):
         for offset, length, d in job.json_lines():
             base = {"raw_ref": job.ref(offset, length)}
             if d.get("type") == "turn_ended":
-                if d.get("status") not in (None, "success"):
-                    job.message(sid, Msg("event", f"Turn ended ({d.get('status')}): {d.get('error') or ''}".strip(),
-                                         f"{offset}", **base))
+                status = str(d.get("status") or "").lower()
+                if status not in ("", "success") or d.get("error"):
+                    stopped = status in {"failed", "error", "cancelled", "canceled", "interrupted",
+                                         "aborted", "declined", "expired", "timed_out"} or d.get("error")
+                    job.message(sid, Msg("event", f"Turn ended ({status}): {d.get('error') or ''}".strip(),
+                                         f"{offset}", tool="run_status" if stopped else None, **base))
                 continue
             role = d.get("role")
             content = (d.get("message") or {}).get("content")
