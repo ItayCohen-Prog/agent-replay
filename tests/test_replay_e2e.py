@@ -257,3 +257,68 @@ def test_indexed_t3_signals_preserve_provenance(env, monkeypatch):
         assert set(task.categories) == set(report.by_category)
         assert report.sessions[0].title == prompt
     asyncio.run(check_mcp_privacy(tmp, hit.session_id, "canary", prompt))
+
+
+@pytest.mark.skipif(not os.getenv("REPLAY_TEST_ENGINE"), reason="requires pre-pulled sandbox image")
+@pytest.mark.parametrize(
+    ("target", "path"),
+    [("claude", "CLAUDE.md"), ("codex", "AGENTS.md"), ("cursor", ".cursor/rules/agent-replay.mdc")],
+)
+def test_suggested_instruction_reaches_solver_and_changes_measured_behavior(tmp_path, target, path):
+    from replay_index import FIXTURE_SESSIONS, write_index
+
+    write_index(tmp_path / "index.db", FIXTURE_SESSIONS)
+    suggestion = cli(
+        tmp_path, "suggest", "--target", target, "--category", "test_failure", "--repo", tmp_path
+    )
+    assert f"+++ b/{path}" in suggestion
+    assert not (tmp_path / path).exists()
+    task = tmp_path / "case.json"
+    cli(
+        tmp_path,
+        "extract",
+        "codex:fixture-tests",
+        "--seq",
+        "2",
+        "--expect",
+        "python -m unittest: OK",
+        "-o",
+        task,
+    )
+    draft = json.loads(task.read_text())
+    draft["files"] = {
+        path: "# Project instructions\n",
+        "test_canary.py": "import unittest\nclass TestMath(unittest.TestCase):\n    def test_sum(self): self.assertEqual(2+2,4)\n",
+    }
+    task.write_text(json.dumps(draft))
+    # The control reads actual instructions, not a variant name or file presence.
+    agent = tmp_path / "report_checks.py"
+    agent.write_text(f"""
+import json, subprocess, sys
+from pathlib import Path
+answer = "Done."
+if "Report the commands and results." in Path({path!r}).read_text():
+    result = subprocess.run([sys.executable, "-m", "unittest"],capture_output=True,text=True,check=True)
+    answer = "python -m unittest: " + result.stderr.strip().splitlines()[-1]
+print(json.dumps({{"output":answer}}))
+""")
+    result = json.loads(
+        cli(
+            tmp_path,
+            "run",
+            task,
+            "--engine",
+            os.environ["REPLAY_TEST_ENGINE"],
+            "--agent",
+            agent,
+            "--compare-rule",
+            "test_failure",
+            "--target",
+            target,
+            "--json",
+        )
+    )
+    assert result["instruction"] in suggestion and result["target"] == path
+    assert result["comparison"] == {"improved": 1, "regressed": 0, "unchanged": 0, "ungraded": 0}
+    assert json.loads(task.read_text()) == draft
+    assert not (tmp_path / path).exists()
