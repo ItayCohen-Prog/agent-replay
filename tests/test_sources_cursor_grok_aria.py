@@ -557,3 +557,60 @@ def test_aria_fragments_and_hermes(tmp_path, monkeypatch):
     users = [m["text"] for m in env.messages(sid) if m["kind"] == "user"]
     assert users == ["Hey Arya", "check my calendar please", "thanks"]
     assert env.sync() == []
+
+
+@pytest.mark.parametrize("pruned", [False, True])
+def test_cursor_diagnostic_upgrade_recovers_old_exports_once_without_losing_history(cursor_env, monkeypatch, pruned):
+    from contextlib import closing
+
+    from agent_replay.index import Index
+    from agent_replay.mining import mine_index
+
+    home, env = cursor_env
+    shell = {"name": "shell", "exitCode": 1, "stderr": "1 failed"}
+    bubbles = [
+        {"type": 1, "bubbleId": "u", "text": "Run tests"},
+        {"type": 2, "bubbleId": "t", "toolFormerData": shell},
+        {"type": 2, "bubbleId": "a", "text": "Finished checking."},
+    ]
+    for i, bubble in enumerate(bubbles):
+        bubble["createdAt"] = f"2026-10-06T11:00:0{i}Z"
+    heads = [{"bubbleId": b["bubbleId"]} for b in bubbles]
+    make_ide(cursor.IDE_DB, {"editor": {"fullConversationHeadersOnly": heads}},
+             {f"{cid}:{b['bubbleId']}": b for cid in ("editor", "task-orphan") for b in bubbles})
+    store = cursor.PROJECTS / "proj" / "sdk-agent-store" / "sdk"
+    runs = [{"run_id": f"r{i}", "turn": i, "status": "FINISHED", "started": f"2026-10-06T1{i}:00:00Z"}
+            for i in (1, 2)]
+    events = {r["run_id"]: [{"type": "tool_call", "call_id": "c", **shell},
+                             {"type": "assistant", "message": {"content": "Checked."}}] for r in runs}
+    make_sdk(store, "runner", "Fixture", runs, events,
+             ["<user_query>Check A</user_query>", "<user_query>Check B</user_query>"])
+    # The previous export discarded these fields and marked both SDK runs done.
+    with monkeypatch.context() as old:
+        old.setattr(cursor, "EXPORT_VERSION", 1)
+        old.setattr(cursor, "_tool_fields", lambda data: {})
+        env.sync()
+        if pruned:
+            with closing(sqlite3.connect(store / "index.db")) as con, con:
+                con.execute("DELETE FROM runs WHERE run_id='r1'")
+                con.execute("DELETE FROM run_events WHERE run_id='r1'")
+            with closing(sqlite3.connect(cursor.IDE_DB)) as con, con:
+                con.execute("DELETE FROM cursorDiskKV WHERE key='bubbleId:task-orphan:a'")
+        assert not env.errors()
+        assert not any(m["kind"] == "tool_result" for m in env.messages("cursor-sdk:runner"))
+    sdk = env.archive.path("cursor/sdk/runner.jsonl")
+    before = sdk.read_bytes()
+    prompts = [m["text"] for m in env.messages("cursor-sdk:runner") if m["kind"] == "user"]
+    assert prompts == ["Check A", "Check B"]
+    expected = {"cursor/ide/editor.jsonl", "cursor/ide/task-orphan.jsonl", "cursor/sdk/runner.jsonl"}
+    assert set(env.sync()) == expected
+    assert not env.errors()
+    assert next((env.archive.dir / ".versions/cursor/sdk").glob("runner.jsonl.*")).read_bytes() == before
+    assert [m["text"] for m in env.messages("cursor-sdk:runner") if m["kind"] == "user"] == prompts
+    assert [m["text"] for m in env.messages("cursor-ide:task-orphan") if m["kind"] == "output"] == ["Finished checking."]
+    with closing(Index.open(home.parent / "data/index.db")) as index:
+        report = mine_index(index)
+    assert report.hit_counts == {"tool_error": 4 - int(pruned), "test_failure": 4 - int(pruned)}
+    sizes = {path: env.archive.path(path).stat().st_size for path in expected}
+    assert not env.sync()
+    assert {path: env.archive.path(path).stat().st_size for path in expected} == sizes

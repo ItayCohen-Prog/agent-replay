@@ -38,6 +38,9 @@ from ..model import (Msg, diagnostic_channels, json_text, parse_ts, to_text,
 from .base import ExportContext, HostImport, ParseJob, Source, home
 
 SRC = "cursor"
+# Changing the parser alone cannot recover diagnostics omitted by an older
+# database export. Invalidate the database and record cursors together.
+EXPORT_VERSION = 2
 PROJECTS = home(".cursor", "projects")
 IDE_DB = home(".config", "Cursor", "User", "globalStorage", "state.vscdb")
 IDE_WORKSPACES = home(".config", "Cursor", "User", "workspaceStorage")
@@ -355,7 +358,7 @@ class CursorSource(Source):
         workspaces = workspaces or IDE_WORKSPACES
         if not db.exists():
             return []
-        sig = _sig(db, Path(f"{db}-wal"))
+        sig = _sig(db, Path(f"{db}-wal")) + f":v{EXPORT_VERSION}"
         if ctx.get_cursor(SRC, ckey("ide")) == sig and not ctx.full:
             return []
         changed = []
@@ -393,7 +396,7 @@ class CursorSource(Source):
                 stamp = con.execute(
                     "SELECT count(*), sum(length(value)) FROM cursorDiskKV WHERE key >= ? AND key < ?", (lo, hi)
                 ).fetchone()
-                h = hashlib.sha1(f"{raw}|{stamp}".encode()).hexdigest()
+                h = hashlib.sha1(f"{raw}|{stamp}".encode()).hexdigest() + f":v{EXPORT_VERSION}"
                 key = ckey(f"ide:{cid}")
                 try:
                     prev = orjson.loads(ctx.get_cursor(SRC, key) or "null")
@@ -471,7 +474,7 @@ class CursorSource(Source):
                 "SELECT count(*), sum(length(value)) FROM cursorDiskKV WHERE key >= ? AND key < ?", (lo, hi)
             ).fetchone()
             key = ckey(f"ide-orphan:{cid}")
-            h = hashlib.sha1(str(stamp).encode()).hexdigest()
+            h = hashlib.sha1(str(stamp).encode()).hexdigest() + f":v{EXPORT_VERSION}"
             if ctx.get_cursor(SRC, key) == h and not ctx.full:
                 continue
             bubbles = [b for (v,) in con.execute("SELECT value FROM cursorDiskKV WHERE key >= ? AND key < ?", (lo, hi))
@@ -493,7 +496,9 @@ class CursorSource(Source):
                     "isSubagent": parent is not None or cid.startswith("task-"), "orphan": True}
             out = [_dumps(head), *(_dumps(_compact_bubble(b)) for b in bubbles)]
             rel = f"{prefix}/ide/{safe}.jsonl"
-            ctx.archive.write_export(SRC, rel, f"{db}#{cid}", b"".join(out), append=False)
+            # As with regular composers, retain bubbles that have since
+            # disappeared from the native store.
+            ctx.archive.write_export(SRC, rel, f"{db}#{cid}", b"".join(out), append=not ctx.full)
             ctx.set_cursor(SRC, key, h)
             changed.append(rel)
         return changed
@@ -524,7 +529,7 @@ class CursorSource(Source):
         changed = []
         for index_db in sorted(projects.glob("*/sdk-agent-store/*/index.db")):
             key = ckey(f"sdkdb:{index_db.parent.parent.parent.name}/{index_db.parent.name}")
-            sig = _sig(index_db, Path(f"{index_db}-wal"))
+            sig = _sig(index_db, Path(f"{index_db}-wal")) + f":v{EXPORT_VERSION}"
             if ctx.get_cursor(SRC, key) == sig and not ctx.full:
                 continue
             try:
@@ -559,6 +564,11 @@ class CursorSource(Source):
         done = set(st.get("runs") or [])
         runs = [dict(r) for r in con.execute(
             "SELECT * FROM runs WHERE agent_id=? ORDER BY turn_number", (aid,))]
+        refreshed = None
+        if done and st.get("v") != EXPORT_VERSION:
+            existing = {r["run_id"]: r for r in runs if r["run_id"] in done}
+            refreshed = self._refresh_sdk_tools(ctx.archive.path(rel), con, existing)
+        st["v"] = EXPORT_VERSION
         new = [r for r in runs if r["run_id"] not in done and r["status"] in TERMINAL_RUNS]
         if ah != st.get("ah") or new:
             out.append(_dumps(head))
@@ -572,10 +582,48 @@ class CursorSource(Source):
                 done.add(run["run_id"])
             st["prompt_rowid"] = used
             st["runs"] = sorted(done)
-        if out:
+        if refreshed is not None:
+            # Replacement saves the previous version and forces reindexing
+            # even when the new file has the same byte count.
+            ctx.archive.write_export(SRC, rel, f"{index_db}#{aid}", refreshed + b"".join(out), append=False)
+        elif out:
             ctx.archive.write_export(SRC, rel, f"{index_db}#{aid}", b"".join(out), append=not fresh)
         ctx.set_cursor(SRC, key, orjson.dumps(st).decode())
-        return rel if out else None
+        return rel if out or refreshed is not None else None
+
+    @classmethod
+    def _refresh_sdk_tools(cls, path, con, runs):
+        """Enrich matching calls in place in the log's order, never re-pair prompts.
+
+        Cursor can prune old event streams independently of the prompt store.
+        Preserve every archived line without a matching call and only keep one
+        run's fresh records in memory at a time.
+        """
+        if not runs:
+            return None
+        current = None
+        tools = {}
+        changed = False
+        output = bytearray()
+        with path.open("rb") as archive:
+            for line in archive:
+                old = _j(line)
+                if isinstance(old, dict) and old.get("rec") == "item" and old.get("type") == "tool":
+                    rid = old.get("run_id")
+                    if rid in runs and rid != current:
+                        current = rid
+                        records = cls._sdk_run_records(con, runs[rid], None)
+                        tools = {(r["seq"], r["call_id"]): r for r in map(orjson.loads, records)
+                                 if r.get("type") == "tool"}
+                    if rid in runs and (new := tools.get((old.get("seq"), old.get("call_id")))):
+                        updated = {**old, **_tool_fields(new)}
+                        if new.get("result") is not None:
+                            updated["result"] = _merge_result(old.get("result"), new["result"])
+                        if updated != old:
+                            line = _dumps(updated)
+                            changed = True
+                output.extend(line)
+        return bytes(output) if changed else None
 
     @staticmethod
     def _sdk_prompts(index_db: Path, aid: str, opener=_ro_ctx) -> list[tuple[int, float | None, str]]:
@@ -646,12 +694,7 @@ class CursorSource(Source):
                 if m.get("args"):
                     blk["args"] = m["args"]
                 if m.get("result") is not None:
-                    old, new = blk.get("result"), m["result"]
-                    if isinstance(old, dict) and isinstance(new, dict):
-                        new = {**old, **new}
-                        if isinstance(old.get("value"), dict) and isinstance(new.get("value"), dict):
-                            new["value"] = {**old["value"], **new["value"]}
-                    blk["result"] = new
+                    blk["result"] = _merge_result(blk.get("result"), m["result"])
                     blk["done_ts"] = created
             elif t == "status":
                 cur = None
@@ -1207,6 +1250,15 @@ class CursorSource(Source):
 
 
 # -- record shaping ---------------------------------------------------------------------------
+def _merge_result(old, new):
+    if not isinstance(old, dict) or not isinstance(new, dict):
+        return new
+    merged = {**old, **new}
+    if isinstance(old.get("value"), dict) and isinstance(new.get("value"), dict):
+        merged["value"] = {**old["value"], **new["value"]}
+    return merged
+
+
 def _tool_fields(data: dict) -> dict:
     fields = ("status", "error", "isError", "is_error", "exitCode", "exit_code", "stdout", "stderr")
     out = {k: data[k] for k in fields if data.get(k) not in (None, "")}
