@@ -41,7 +41,7 @@ def test_browser(tmp_path, monkeypatch):
                 item
                 for i in range(1, 15)
                 for item in [
-                    ("user", f"Investigate job {i}."),
+                    ("user", "long prompt.  " * 10000 if i == 13 else f"Investigate job {i}."),
                     ("tool_result", "test successful\n" * 30 + f"FAILED test_build.py::job_{i}"),
                     {"kind": "output", "text": "Checked.", "final": True},
                 ]
@@ -101,6 +101,7 @@ def test_browser(tmp_path, monkeypatch):
         finally:
             server.should_exit = True
             server_thread.join(timeout=10)
+    assert load_task(download.with_name(download.name + ".shortened")).prompt == "Investigate job 13."
     saved = load_task(download)
     assert saved.checks[0].needles == [" Verified "]
     assert saved.source_session_id == "codex:fixture-tests"

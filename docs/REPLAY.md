@@ -30,7 +30,7 @@ The rules mostly recognize English diagnostics. A failing test can be deliberate
 
 ## 2. Define a regression
 
-From **Replay → Signals**, open a message number, review the request and choose **Create eval**. Edit the prompt and download a draft. A literal answer check is optional. Alternatively use a session ID and the **prompt_seq** field from the JSON report.
+From **Replay → Signals**, open a message number, review the request and choose **Create eval**. Edit the prompt and download a draft. For indexed requests above the 128,000-character task limit, the editor shows the full indexed text and how much to shorten it. CLI extraction rejects oversize prompts. A literal answer check is optional. Alternatively use a session ID and the **prompt_seq** field from the JSON report.
 
 ```sh
 mkdir -p "$HOME/private-evals"

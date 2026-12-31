@@ -56,6 +56,7 @@ const labels: Record<string, string> = {
 function DraftEditor({ draft }: { draft: Draft }) {
   const [prompt, setPrompt] = useState(draft.prompt);
   const [expected, setExpected] = useState("");
+  const excess = Array.from(prompt).length - 128000;
   function save() {
     const checks = expected.trim() ? [{ kind: "contains", needles: [expected] }] : [];
     const content = JSON.stringify({ ...draft, prompt, checks }, null, 2);
@@ -69,8 +70,11 @@ function DraftEditor({ draft }: { draft: Draft }) {
     <>
       <label>
         Prompt
-        <textarea value={prompt} onChange={(e) => setPrompt(e.target.value)} rows={7} maxLength={128000} />
+        <textarea value={prompt} onChange={(e) => setPrompt(e.target.value)} rows={7} aria-invalid={excess > 0} />
       </label>
+      {excess > 0 && (
+        <p role="alert">Shorten the prompt by {excess.toLocaleString()} characters to fit the 128,000-character limit.</p>
+      )}
       <label>
         Required answer text <span>· optional</span>
         <input
@@ -84,7 +88,7 @@ function DraftEditor({ draft }: { draft: Draft }) {
         Review the prompt for private data. For code changes, add starting files and behavioral checks to the
         downloaded JSON before running it.
       </p>
-      <button className="rp-primary" disabled={!prompt.trim()} onClick={save}>
+      <button className="rp-primary" disabled={!prompt.trim() || excess > 0} onClick={save}>
         {expected.trim() ? "Download task" : "Download draft"}
       </button>
     </>

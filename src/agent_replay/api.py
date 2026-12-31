@@ -6,7 +6,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Query, Response
 
-from .evals import extract_task
+from .evals import draft_fields
 from .history import history
 from .index import Index, IndexMissing
 from .mining import SignalCache, mine_index, session_page
@@ -73,7 +73,8 @@ def replay_router(db_path: Path) -> APIRouter:
         response.headers["Cache-Control"] = "no-store"
         with closing(open_index()) as idx:
             try:
-                return extract_task(idx, session_id, seq=seq).model_dump(mode="json", exclude_none=True)
+                draft = draft_fields(idx, session_id, seq=seq)
+                return {**{k: v for k, v in draft.items() if v is not None}, "files": {}, "checks": []}
             except KeyError:
                 raise HTTPException(404, "Session unavailable") from None
             except ValueError:

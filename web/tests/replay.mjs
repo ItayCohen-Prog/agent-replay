@@ -24,6 +24,16 @@ try {
   await build.getByRole("button", { name: "Next hits" }).click();
   await build.getByText("13–14 of 14 hits").waitFor();
   await build.getByText(/FAILED test_build.py::job_14$/).waitFor();
+  await build.getByRole("button", { name: "Create eval" }).first().click();
+  await page.getByText(/Shorten the prompt/).waitFor();
+  assert.equal(await button("Download draft").isDisabled(), true);
+  const prompt = page.getByRole("dialog").locator("textarea");
+  assert.equal((await prompt.inputValue()).length, 140000);
+  await prompt.fill("Investigate job 13.");
+  const shortened = page.waitForEvent("download");
+  await button("Download draft").click();
+  await (await shortened).saveAs(process.argv[3] + ".shortened");
+  await button("Close editor").click();
   await build.getByRole("button", { name: "Create eval" }).last().click();
   assert.equal(await page.getByRole("dialog").locator("textarea").inputValue(), "Investigate job 14.");
   await button("Close editor").click();

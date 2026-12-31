@@ -16,7 +16,8 @@ from .mining import mine_session
 from .taxonomy import FailureCategory
 
 MAX_BYTES = 2 * 1024 * 1024
-Text = Annotated[str, StringConstraints(min_length=1, max_length=128_000, pattern=r"\S")]
+MAX_PROMPT = 128_000
+Text = Annotated[str, StringConstraints(min_length=1, max_length=MAX_PROMPT, pattern=r"\S")]
 Identifier = Annotated[str, StringConstraints(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$")]
 
 
@@ -111,7 +112,8 @@ class EvalTask(Contract):
         return hashlib.sha256(payload.encode()).hexdigest()
 
 
-def extract_task(index: Index, session_id: str, *, seq: int | None = None, **fields) -> EvalTask:
+def draft_fields(index: Index, session_id: str, *, seq: int | None = None) -> dict:
+    """Let the local editor shorten long indexed prompts before task validation."""
     row = index.session(session_id)
     if row is None:
         raise KeyError(session_id)
@@ -132,7 +134,7 @@ def extract_task(index: Index, session_id: str, *, seq: int | None = None, **fie
         seq = next((h.prompt_seq for h in hits if h.prompt_seq in prompts), next(iter(prompts)))
     prompt = mask(prompts[seq])
     digest = hashlib.sha256(f"{session_id}\n{seq}\n{prompt}".encode()).hexdigest()[:16]
-    return EvalTask(
+    return dict(
         version=1,
         id=f"eval-{digest}",
         source_session_id=session_id,
@@ -142,8 +144,14 @@ def extract_task(index: Index, session_id: str, *, seq: int | None = None, **fie
         harness=mask(row["harness"]) or None,
         model=mask(row["model"]) or None,
         categories=sorted({h.category for h in hits if h.prompt_seq == seq}),
-        **fields,
     )
+
+
+def extract_task(index: Index, session_id: str, *, seq: int | None = None, **fields) -> EvalTask:
+    draft = draft_fields(index, session_id, seq=seq)
+    if len(draft["prompt"]) > MAX_PROMPT:
+        raise ValueError(f"Prompt exceeds {MAX_PROMPT:,} characters. Shorten it in the Replay editor.")
+    return EvalTask(**draft, **fields)
 
 
 def snapshot(repo: Path, revision: str, names: list[str]) -> dict:
