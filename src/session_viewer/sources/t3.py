@@ -103,7 +103,7 @@ def _j(text):
 class T3Source(Source):
     name = SRC
     label = "T3 Code"
-    parser_version = 11
+    parser_version = 12
     incremental = False
 
     def watch_paths(self):
@@ -609,7 +609,7 @@ class T3Source(Source):
             failure = ip.get("failure") or {}
             if failure.get("message"):
                 text += f": {failure['message']}"
-            job.message(sid, Msg("event", text, nid, **base))
+            job.message(sid, Msg("event", text, nid, tool=typ, **base))
 
     def _legacy_msg(self, job, sid, d, default_model) -> None:
         ts = parse_ts(d.get("created_at"))
@@ -650,7 +650,7 @@ class T3Source(Source):
             else:
                 job.message(sid, Msg("event", f"Task completed: {summary}", nid, **base))
         elif kind in ("context-compaction", "runtime.error"):
-            job.message(sid, Msg("event", d.get("summary") or kind, nid, **base))
+            job.message(sid, Msg("event", d.get("summary") or kind, nid, tool=kind, **base))
         elif kind == "user-input.requested":
             job.message(sid, Msg("event", f"Asked the user: {d.get('summary')}", nid, **base))
         elif kind == "user-input.resolved":

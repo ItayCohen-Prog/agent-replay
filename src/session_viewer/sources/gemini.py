@@ -34,7 +34,7 @@ def _include(rel: str) -> bool:
 class GeminiSource(Source):
     name = SRC
     label = "Gemini CLI"
-    parser_version = 2
+    parser_version = 3
     incremental = False  # the CLI rewrites the whole file
 
     def mirror_roots(self) -> list[MirrorRoot]:
@@ -101,7 +101,7 @@ class GeminiSource(Source):
             if t in NOTICE_TYPES:
                 text = to_text(msg.get("content"))
                 if text.strip():
-                    job.message(sid, Msg("event", text.strip(), mid, **base))
+                    job.message(sid, Msg("event", text.strip(), mid, tool=t if t == "error" else None, **base))
                 continue
             if t != "gemini":
                 continue

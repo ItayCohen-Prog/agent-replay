@@ -231,8 +231,9 @@ def test_indexed_t3_signals_preserve_provenance(env, monkeypatch):
     items = [
         ("user_message", {"text": prompt}),
         ("command_execution", {"input": "lint", "output": "Oops.", "exitCode": 2}),
-        ("compaction", {}),
-        ("run_interrupt_result", {}),
+        ("compaction", {"title": "History shortened"}),
+        ("run_interrupt_result", {"title": "Stopped"}),
+        ("error", {"title": "Provider unavailable"}),
         ("assistant_message", {"text": "All done."}),
     ]
     write_jsonl(
@@ -249,7 +250,17 @@ def test_indexed_t3_signals_preserve_provenance(env, monkeypatch):
     monkeypatch.setenv("AGENT_REPLAY_DB", str(tmp / "index.db"))
     with closing(Index.open()) as index:
         report = mine_index(index)
-        assert report.by_category == {"turn_aborted": 1, "context_pressure": 1, "tool_error": 1}
+        assert report.by_category == {
+            "turn_aborted": 1,
+            "context_pressure": 1,
+            "tool_error": 1,
+            "api_error": 1,
+        }
+        assert [h.evidence for h in report.sessions[0].hits[1:]] == [
+            "History shortened",
+            "Stopped",
+            "Provider unavailable",
+        ]
         hit = report.sessions[0].hits[0]
         assert hit.evidence.startswith("[exit 2]")
         task = extract_task(index, hit.session_id, seq=hit.seq)
@@ -691,3 +702,22 @@ def test_cursor_ide_export_preserves_tool_and_delegation_status(env):
             assert len(session.hits) == 3 and not session.session_id.endswith("completed")
             assert "diagnostic" in session.hits[0].evidence
             assert "child response" in session.hits[-1].evidence
+
+
+def test_gemini_notice_severity_is_not_inferred_from_its_title(env):
+    from session_viewer.sources.gemini import GeminiSource
+
+    conn, archive, tmp = env
+    rel = "gemini/tmp/fixture/chats/session-test-00000002.json"
+    messages = [
+        {"type": "user", "content": "Run analysis"},
+        {"type": "info", "content": "Provider unavailable"},
+        {"type": "warning", "content": "Provider unavailable"},
+        {"type": "error", "content": "Provider unavailable"},
+        {"type": "gemini", "content": "Done."},
+    ]
+    write_jsonl(archive.path(rel), [{"sessionId": "fixture", "messages": messages}])
+    index_paths(conn, archive, [GeminiSource()], [rel])
+    with closing(Index.open(tmp / "index.db")) as idx:
+        (hit,) = mine_index(idx).sessions[0].hits
+        assert (hit.category, hit.seq, hit.evidence) == ("api_error", 3, "Provider unavailable")

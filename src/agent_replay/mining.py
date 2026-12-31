@@ -53,7 +53,9 @@ _TRIGGERS = {
     Category.TURN_ABORTED: _ABORT,
     Category.TEST_FAILURE: _TEST,
     Category.TOOL_ERROR: _TOOL,
-    Category.CONTEXT_PRESSURE: re.compile(r"conversation compacted|^(?:context-)?compaction", re.I),
+    Category.CONTEXT_PRESSURE: re.compile(
+        r"(?:conversation|context) compacted|^(?:context-)?compaction", re.I
+    ),
     Category.PERMISSION_DENIED: re.compile("|".join(_PERMISSION), re.I),
     Category.MISSING_PATH: re.compile("|".join(_MISSING), re.I),
     Category.USER_CORRECTION: re.compile("|".join(re.escape(p) for p in _CORRECTIONS), re.I),
@@ -182,13 +184,17 @@ def _scan(index: Index, row) -> list[FailureHit]:
         elif kind == "output" and row["final"]:
             answered = True
         elif kind == "event":
-            if _API.search(text):
+            # Keep typed provider events detectable even with custom display titles.
+            event = row["tool"]
+            if event in {"runtime.error", "error"} or _API.search(text):
                 categories.append(Category.API_ERROR)
-            if _ABORT.search(text):
+            if event in {"run_interrupt_request", "run_interrupt_result"} or _ABORT.search(text):
                 categories.append(Category.TURN_ABORTED)
             if (
-                lower.partition(":")[0] in {"compaction", "context-compaction"}
+                event in {"compaction", "context-compaction"}
+                or lower.partition(":")[0] in {"compaction", "context-compaction"}
                 or "conversation compacted" in lower
+                or "context compacted" in lower
             ):
                 categories.append(Category.CONTEXT_PRESSURE)
         elif kind == "tool_result":
