@@ -1529,3 +1529,75 @@ def test_unlinked_prompt_sorts_after_linked_message_even_without_run_times(env):
         (hit,) = mine_index(idx).sessions[0].hits
         assert hit.prompt_seq == 0 and hit.model == "first"
         assert extract_task(idx, hit.session_id, seq=hit.seq).prompt == "First"
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+def test_successful_t3_commands_keep_json_stdout_as_display_text(env, legacy):
+    conn, archive, tmp = env
+    rel = "t3/threads/report-file.jsonl"
+    command = {"command": "cat report.json"}
+    raw = json.dumps({"status": "failed", "content": "file contents", "log": "extra evidence", "id": 77})
+    rows = [{"rec": "thread", "thread_id": "report-file"}]
+    if legacy:
+        rows.extend(
+            [
+                {
+                    "rec": "legacy_message",
+                    "message_id": "u",
+                    "role": "user",
+                    "text": "Read a file",
+                    "sequence": 0,
+                },
+                {
+                    "rec": "legacy_activity",
+                    "kind": "tool.completed",
+                    "activity_id": "t",
+                    "sequence": 1,
+                    "payload": {
+                        "itemType": "tool",
+                        "status": "completed",
+                        "data": {"toolName": "Bash", "input": command, "result": raw},
+                    },
+                },
+                {
+                    "rec": "legacy_message",
+                    "message_id": "a",
+                    "role": "assistant",
+                    "text": "Done",
+                    "sequence": 2,
+                },
+            ]
+        )
+    else:
+        rows.extend(
+            [
+                {
+                    "rec": "item",
+                    "id": "u",
+                    "type": "user_message",
+                    "ordinal": 0,
+                    "p": {"text": "Read a file"},
+                },
+                {
+                    "rec": "item",
+                    "id": "t",
+                    "type": "dynamic_tool",
+                    "ordinal": 1,
+                    "status": "completed",
+                    "p": {"toolName": "Bash", "input": command, "output": raw},
+                },
+                {
+                    "rec": "item",
+                    "id": "a",
+                    "type": "assistant_message",
+                    "ordinal": 2,
+                    "p": {"text": "Done"},
+                },
+            ]
+        )
+    write_jsonl(archive.path(rel), rows)
+    index_paths(conn, archive, [T3Source()], [rel])
+    with closing(Index.open(tmp / "index.db")) as idx:
+        (result,) = idx.conn.execute("SELECT text,text_len FROM messages WHERE kind='tool_result'")
+        assert tuple(result) == (raw, len(raw))
+        assert not mine_index(idx).hit_counts

@@ -697,7 +697,9 @@ class T3Source(Source):
                                      tool=short, **mk, **base))
             else:
                 job.message(sid, Msg("tool_call", json_text(inp), nid, tool=name, **mk, **base))
-            out = tool_result_envelope(ip.get("output"))
+            out = ip.get("output")
+            if name.startswith(("mcp:", "mcp__", "mcp.")):
+                out = tool_result_envelope(out)
             code = tool_exit_code(ip, out)
             status = tool_failure_status(out, ip, it)
             if out is not None or status or code:
@@ -828,8 +830,11 @@ class T3Source(Source):
         it = p.get("itemType")
         name = data.get("toolName") or it or "tool"
         inp = data.get("input")
-        result = tool_result_envelope(data.get("result"))
-        status = tool_failure_status(p, data, item, result, tool_result_envelope(item.get("result")))
+        # v1 generic tools store literal command output in data.result. Only
+        # a typed MCP or delegation record can carry a serialized envelope.
+        result = data.get("result")
+        outcome = tool_result_envelope(result) if name in AGENT_TOOLS or it == "mcp_tool_call" else result
+        status = tool_failure_status(p, data, item, outcome, tool_result_envelope(item.get("result")))
         if inp is None and item:
             # Codex items carry their own input and output.
             if it == "command_execution":
