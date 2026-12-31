@@ -83,6 +83,14 @@ def test_mine_index_counts_by_category(tmp_path):
 
 def test_labelled_signals_and_confounders(tmp_path):
     cases = [
+        ("tool_result", "[exit 0]\nOK", set()),
+        ("tool_result", "[exit -1]\nStopped", {"tool_error"}),
+        ("tool_result", "[error] service unavailable", {"tool_error"}),
+        ("tool_result", "[failed] blocked", {"tool_error"}),
+        ("event", "Run failed: stopped", {"turn_aborted"}),
+        ("event", "Run completed", set()),
+        ("event", "runtime.error", {"api_error"}),
+        ("event", "context-compaction", {"context_pressure"}),
         ("tool_result", "Process exited with code 1", {"tool_error"}),
         ("tool_result", "exit_code: 0\n42 passed, 0 failed", set()),
         ("tool_result", "ensure failed payments are retried", set()),

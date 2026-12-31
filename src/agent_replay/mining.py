@@ -10,10 +10,13 @@ from .index import Index, excerpt
 from .taxonomy import FailureCategory as Category
 
 _API = re.compile(
-    r"\bAPI error\b|\brate limit(?:ed| exceeded)|\bstatus(?: code)? [45]\d\d\b|^error:", re.I
+    r"\bAPI error\b|\brate limit(?:ed| exceeded)|\bstatus(?: code)? [45]\d\d\b|^(?:runtime\.)?error(?:$|:)",
+    re.I,
 )
 _ABORT = re.compile(
-    r"Turn aborted|Request interrupted|Turn ended \((?:failed|error|cancel|interrupted)", re.I
+    r"Turn aborted|Request interrupted|^run_interrupt_(?:request|result)\b"
+    r"|(?:Turn ended \(|^Run )(?:failed|error|cancel|interrupted)",
+    re.I,
 )
 _CORRECTION = re.compile(
     r"that's wrong|that is wrong|not what I asked|try again|incorrect|doesn't work|does not work|"
@@ -28,7 +31,7 @@ _TEST = re.compile(
 _PERMISSION = re.compile(r"permission denied|operation not permitted|EACCES|not authorized", re.I)
 _MISSING = re.compile(r"does not exist|no such file|ENOENT|file not found|cannot find|not found:", re.I)
 _TOOL = re.compile(
-    r"^(?:error:|traceback \(most recent call last\)|npm (?:ERR!|error)\b|command failed)"
+    r"^\[(?:exit -?[1-9]\d*|error|failed|cancelled|canceled)\]|^(?:error:|traceback \(most recent call last\)|npm (?:ERR!|error)\b|command failed)"
     r"|\b(?:exited with (?:status|code)|exit[_ ]code|exit status)[\"':= ]+-?[1-9]\d*\b",
     re.I | re.M,
 )
@@ -112,7 +115,10 @@ def _scan(index: Index, session_id: str) -> list[FailureHit]:
                 categories.append(Category.API_ERROR)
             if _ABORT.search(text):
                 categories.append(Category.TURN_ABORTED)
-            if "conversation compacted" in text.lower():
+            if (
+                text.partition(":")[0].lower() in {"compaction", "context-compaction"}
+                or "conversation compacted" in text.lower()
+            ):
                 categories.append(Category.CONTEXT_PRESSURE)
         elif kind == "tool_result":
             if _TEST.search(text):

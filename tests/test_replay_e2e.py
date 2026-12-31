@@ -4,12 +4,17 @@ import json
 import os
 import subprocess
 import sys
+from contextlib import closing
 from pathlib import Path
 
 import pytest
 from conftest import index_paths, write_jsonl
 
+from agent_replay.evals import extract_task
+from agent_replay.index import Index
+from agent_replay.mining import mine_index
 from session_viewer.sources.codex import CodexSource
+from session_viewer.sources.t3 import T3Source
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples/replay"
 
@@ -184,3 +189,36 @@ def test_chat_http_contract_and_provider_error(tmp_path, monkeypatch):
     assert run["trials"][1]["detail"] == "provider returned HTTP 429"
     assert run["summary"]["baseline"]["cost_samples"] == 1
     assert "fixture-key" not in str(run) and "never persist" not in str(run)
+
+
+def test_indexed_t3_signals_preserve_provenance(env, monkeypatch):
+    conn, archive, tmp = env
+    rel = "t3/threads/fixture.jsonl"
+    prompt = "Only the local reader should see the canary-melody request."
+    items = [
+        ("user_message", {"text": prompt}),
+        ("command_execution", {"input": "lint", "output": "Oops.", "exitCode": 2}),
+        ("compaction", {}),
+        ("run_interrupt_result", {}),
+        ("assistant_message", {"text": "All done."}),
+    ]
+    write_jsonl(
+        archive.path(rel),
+        [
+            {"rec": "thread", "thread_id": "fixture"},
+            *[
+                {"rec": "item", "id": f"item-{i}", "ordinal": i, "type": typ, "p": p}
+                for i, (typ, p) in enumerate(items)
+            ],
+        ],
+    )
+    index_paths(conn, archive, [T3Source()], [rel])
+    monkeypatch.setenv("AGENT_REPLAY_DB", str(tmp / "index.db"))
+    with closing(Index.open()) as index:
+        report = mine_index(index)
+        assert report.by_category == {"turn_aborted": 1, "context_pressure": 1, "tool_error": 1}
+        hit = report.sessions[0].hits[0]
+        assert hit.evidence.startswith("[exit 2]")
+        task = extract_task(index, hit.session_id, seq=hit.seq)
+        assert task.prompt == prompt
+        assert set(task.categories) == set(report.by_category)
