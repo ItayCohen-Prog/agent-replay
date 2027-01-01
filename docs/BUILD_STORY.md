@@ -74,6 +74,7 @@ them each setting found.
 | First version, one free-form answer per eight groups | 5 of 6 at best, one problem missed in 3 of 3 runs | not comparable |
 | Final version, read everything, 5 runs | 6, 5, 6, 6, 6 | 138,000 to 141,000 each |
 | Final version, default stop, 5 runs | 6, 6, 6, 6, 6 | 58,000 to 60,200 each |
+| The same after round 31, default stop, 3 runs | 6, 6, 6 | 62,900 to 67,000 each |
 
 The five default runs proposed 6, 7, 7, 6 and 6 fixes. All but two belong to one of the six problems. In one
 run, the sixth find is an edit to a neighboring rule with the same effect. We have not tested the two extra
@@ -82,6 +83,11 @@ proposals, so count them as possible noise.
 The first default run produced the fixes tested below and matches the table above it. The archive then
 grew by one nightly import, to 4,401 sessions in scope and 173 groups, and the other four default runs
 read that larger archive.
+
+Round 31 showed that some groups had been left out wrongly. On this archive, 4 of the 10 groups dropped
+as "rule already changed" blamed a rule that is still in a file. With the fix, 186 groups remain instead of 176.
+Three new default runs found the same six problems and proposed 7, 6 and 6 fixes. We
+have not tested the seventh.
 
 The first version did not fail because the model was weak. It was allowed to skip a case without
 saying so. Asking for a verdict on every case, in smaller batches, with the strongest evidence

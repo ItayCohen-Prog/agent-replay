@@ -4,7 +4,16 @@ import pytest
 from replay_corpus import GATE, PROJECT_FILE, SCOPE, ScriptedAnalyst, build, context, said
 from replay_index import write_index
 
-from agent_replay.diagnose import BATCH, Cache, current_leads, diagnose, render, suggest, summary
+from agent_replay.diagnose import (
+    BATCH,
+    Cache,
+    _places,
+    current_leads,
+    diagnose,
+    render,
+    suggest,
+    summary,
+)
 from agent_replay.fixes import short_path
 from agent_replay.history import saved_fixes
 from agent_replay.incidents import triage
@@ -95,6 +104,9 @@ def test_a_rule_is_found_when_the_session_recorded_another_path(tmp_path):
     (worktree / "AGENTS.md").write_text(PROJECT_FILE)
     target.write_text("- Keep prices in integer cents. Never store a float.\n")
     assert fixed([_codex(worktree)] * 2) == []
+    # Nor does a session that ran in a folder above both.
+    found = _places(str(worktree / "AGENTS.md"), {"shop": [shop], tmp_path.name: [tmp_path]})
+    assert worktree / "AGENTS.md" not in found and target in found
     # Codex reads the override instead of the file, and reports the same path.
     (shop / "AGENTS.override.md").write_text(PROJECT_FILE)
     assert fixed([_codex(shop)] * 2) == [(GATE, short_path(shop / "AGENTS.override.md"))]

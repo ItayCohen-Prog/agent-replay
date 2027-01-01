@@ -98,7 +98,7 @@ def _places(path: str, projects: dict[str, list[Path]]) -> list[Path]:
             # A worktree can add a folder of its own below the repository's name.
             for rest in (parts[i + 1 :], parts[i + 2 :]):
                 folders += [project.joinpath(*rest[:n]) for n in range(len(rest), -1, -1)]
-    copies = upwards(folders)
+    copies = upwards(f for f in folders if "worktrees" not in f.parts)
     return copies if temporary and copies else here + copies
 
 
@@ -109,7 +109,8 @@ class _Disk:
         projects: dict[str, list[Path]] = {}
         rows = index.conn.execute("SELECT DISTINCT project FROM sessions WHERE project LIKE '/%'")
         for path in (Path(row[0]) for row in rows):
-            if "worktrees" not in path.parts:
+            # Agents also run in the home folder, which is not a checkout of anything.
+            if "worktrees" not in path.parts and path != Path.home():
                 projects.setdefault(path.name, []).append(path)
         self._projects = projects
         self._texts: dict[Path, str] = {}

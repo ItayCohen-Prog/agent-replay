@@ -119,9 +119,10 @@ archive against six instruction problems found by hand.
 | --- | --- | --- | --- |
 | Everything in scope, 5 runs | 168 | 138,000 to 141,000 | 6, 5, 6, 6 and 6 of 6 |
 | Default, stop after 24 dry groups, 5 runs | 54 | 58,000 to 60,200 | 6 of 6 in every run |
+| Default, with rules located by their words, 3 runs | 54 to 60 | 62,900 to 67,000 | 6 of 6 in every run |
 
-Every find came in the first 30 groups, so the default loses nothing here and
-reads less than half. Three changes made the difference between missing issues and finding
+Every find came in the first 36 groups, so the default loses nothing here and
+reads about a third. Three changes made the difference between missing issues and finding
 them: groups that cite a live rule go first, batches hold six groups, and the
 model owes a verdict for every one. We rejected larger batches because the same
 model then skipped clear cases. Smaller models found most issues but proposed
