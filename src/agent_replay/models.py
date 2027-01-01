@@ -110,19 +110,16 @@ class Selection:
             return ["Models: all" + (" (the index names none)" if self.mode == "unlabelled" else "")]
         rows = [f"Models in scope ({self.mode}):"]
         for c in self.choices:
+            sessions = f"{c.sessions} session{'' if c.sessions == 1 else 's'}"
             volume = f"{c.messages} messages" if c.messages else "after a switch"
-            usage = (
-                f"{c.sessions} sessions, {volume}, last used {c.last_used}"
-                if c.sessions
-                else "no sessions yet"
-            )
+            usage = f"{sessions}, {volume}, last used {c.last_used}" if c.sessions else "no sessions yet"
             if c.similar:
                 usage += f", did you mean {c.similar}?"
             rows.append(f"  {c.model} [{c.family}]  {' and '.join(c.reasons)}  ({usage})")
         if self.sessions_excluded:
             top = ", ".join(list(self.other_models)[:4])
             rows.append(
-                f"  Skipped {self.sessions_excluded} sessions on other or unlabelled models"
+                f"  Skipped {self.sessions_excluded} session{'' if self.sessions_excluded == 1 else 's'} on other or unlabelled models"
                 + (f" ({top}{', …' if len(self.other_models) > 4 else ''})" if top else "")
                 + ". Use --all-models or --use-model to change this."
             )

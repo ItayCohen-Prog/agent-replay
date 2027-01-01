@@ -45,14 +45,19 @@ def test_planted_causes_rise_above_ordinary_sessions(tmp_path):
     assert not noise.incidents[0].noticed and noise is found.clusters[-1]
 
 
-@pytest.mark.parametrize("answer", ["", "Done."])
+CLOSING = (
+    "Done. Tell me if you want a pull request, a changelog entry or a release note for this change too."
+)
+
+
+@pytest.mark.parametrize("answer", ["", "Done.", CLOSING])
 def test_the_same_correction_in_other_sessions_is_not_a_copy(tmp_path, answer):
     correction = "No, that's wrong. I told you to use pnpm instead of npm."
     rows = [
         {
             "id": f"claude:{n}",
             "source": "claude-code",
-            "updated_at": 1_700_000_000.0 + 3600 * n,
+            "ts": 1_700_000_000.0 + 7200 * n,
             "messages": [
                 ("user", f"Add the package {name}."),
                 {"kind": "output", "text": answer, "final": True},
@@ -62,7 +67,7 @@ def test_the_same_correction_in_other_sessions_is_not_a_copy(tmp_path, answer):
         for n, name in enumerate(["lodash", "zod", "dayjs"])
     ]
     # A mirror of the last session, written by another host a moment later.
-    rows.append({**rows[-1], "id": "t3:2", "source": "t3", "updated_at": rows[-1]["updated_at"] + 5})
+    rows.append({**rows[-1], "id": "t3:2", "source": "t3", "ts": rows[-1]["ts"] + 5})
     found = run(write_index(tmp_path / "index.db", rows))
     assert sorted(i.copies for i in found.incidents) == [1, 1, 2] and len(found.clusters) == 1
 
@@ -79,6 +84,25 @@ def test_a_fork_with_new_times_is_a_copy(tmp_path):
     rows = [
         {"id": f"c{n}", "source": "codex", "updated_at": 1_700_000_000.0 + n, "messages": turn}
         for n in range(2)
+    ]
+    assert [i.copies for i in run(write_index(tmp_path / "index.db", rows)).incidents] == [2]
+
+
+def test_a_mirror_that_shows_a_notice_as_the_request_is_a_copy(tmp_path):
+    rows = [
+        {
+            "id": f"c{n}",
+            "source": "codex",
+            "ts": 1_700_000_000.0 + 1200 * n,
+            "messages": [
+                ("user", request),
+                {"kind": "output", "text": CLOSING, "final": True},
+                ("user", "That's not what I asked for. Undo it."),
+            ],
+        }
+        for n, request in enumerate(
+            ["Line up the totals.", "Background work on the invoice has finished."]
+        )
     ]
     assert [i.copies for i in run(write_index(tmp_path / "index.db", rows)).incidents] == [2]
 
@@ -189,6 +213,11 @@ def test_instruction_files_from_each_host():
     assert instruction_files(claude) == {"/home/u/.claude/CLAUDE.md": "# A", "/srv/p/AGENTS.md": "B"}
     codex = "# AGENTS.md instructions for /srv/p\n\n<INSTRUCTIONS>\nMine\n\n--- project-doc ---\n\nTheirs\n</INSTRUCTIONS>"
     assert instruction_files(codex) == {"~/.codex/AGENTS.md": "Mine", "/srv/p/AGENTS.md": "Theirs"}
+    for folder in (".claude", ".claude-work", ".other/claude"):
+        notes = f"Contents of /home/u/{folder}/projects/-srv-shop/memory/MEMORY.md (memory):\n\nNote"
+        assert instruction_files(notes) == {}, "the client wrote these itself"
+    for path in ("/srv/memory/AGENTS.md", "/srv/p/.claude/worktrees/w/memory/CLAUDE.md"):
+        assert instruction_files(f"Contents of {path}:\n\nB") == {path: "B"}
     template = (
         "# AGENTS.md instructions for <dir>\n\n<INSTRUCTIONS>\nNotes on the format\n</INSTRUCTIONS>"
     )

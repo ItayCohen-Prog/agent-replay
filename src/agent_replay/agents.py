@@ -321,6 +321,8 @@ def write_tree(root: Path, files: dict[str, str]) -> None:
 
 def read_changes(root: Path, before: dict[str, str]) -> dict[str, str]:
     """Collect new and changed text files. Never follow a link the agent created."""
+    if root.is_symlink():
+        raise ExecutionError("the agent replaced its project folder with a link")
     changed, size = {}, 0
     for folder, names, files in os.walk(root):
         names[:] = sorted(n for n in names if n not in _SKIPPED)

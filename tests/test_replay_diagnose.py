@@ -1,5 +1,6 @@
 import json
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -9,9 +10,12 @@ from replay_index import write_index
 from agent_replay.diagnose import (
     BATCH,
     Cache,
+    Lead,
+    _name_labels,
     _places,
     current_leads,
     diagnose,
+    make_analyst,
     render,
     render_fix,
     suggest,
@@ -19,7 +23,7 @@ from agent_replay.diagnose import (
 )
 from agent_replay.fixes import replace_once, short_path, status
 from agent_replay.history import saved_fixes
-from agent_replay.incidents import triage
+from agent_replay.incidents import Cluster, Incident, Rule, triage
 from agent_replay.index import Index
 from agent_replay.models import select_models
 from agent_replay.sandbox import ExecutionError
@@ -228,6 +232,7 @@ def test_a_usage_limit_is_optional_and_stops_early(many):
         ({"old": "- Ask the user before deploys."}, "does not quote"),
         ({"new": GATE + " Be careful."}, "nobody can check"),
         ({"rule": "R99"}, "names no candidate rule"),
+        ({"new": "- Run requested tests. R1 covers paid runs."}, "a label from the packet"),
         ({"expected": None, "root_cause": None, "new": ""}, None),
         ({"cause": "missing", "old": "", "new": "- When a test fails, print its log first."}, None),
     ],
@@ -241,6 +246,49 @@ def test_unusable_findings_are_explained(found, change, reason, monkeypatch):
         assert not done.fixes and reason in done.rejected[0]["reason"]
     else:
         assert len(done.fixes) == 1
+
+
+def test_packet_labels_do_not_reach_the_reader(found, monkeypatch):
+    idx, local = found
+    analyst = ScriptedAnalyst()
+    said = {
+        "title": "Shorten rule R1",
+        "root_cause": "R1 asks again. R2 is fine. R77 too.",
+        "rule": "R1",
+    }
+    monkeypatch.setattr(analyst, "answers", {GATE: {**analyst.answers[GATE], **said}})
+    (fix,) = diagnose(local, idx, analyst).fixes
+    assert fix.title == "Shorten this rule"
+    assert fix.root_cause.startswith("This rule asks again. ") and fix.root_cause.endswith(
+        "fine. R77 too."
+    )
+    assert "R2" not in fix.root_cause
+
+
+@pytest.mark.parametrize(
+    ("text", "want"),
+    [
+        ("The R1 rule is vague", "This rule is vague"),
+        ("It follows rule R1.", "It follows this rule."),
+        ("C1 shows it, as does case C2.", "This case shows it, as does another case."),
+        ("R1 and PR12 and R10", "This rule and PR12 and R10"),
+        ("Uploads to R2 fail", "Uploads to R2 fail"),
+    ],
+)
+def test_only_packet_labels_are_replaced(text, want):
+    rule = Rule("/srv/AGENTS.md", "- Ask first.")
+    asked = Incident("s", 0, None, "", 0, {}, "Upload to R2, see PR12 and R10.", "", "No.")
+    lead = Lead(Cluster([asked]), [])
+    table = {"R1": (rule, Path("/srv/AGENTS.md")), "R2": (rule, Path("/srv/AGENTS.md"))}
+    assert _name_labels(text, {"rule": "R1", "case": "C1"}, lead, table) == want
+
+
+def test_the_reader_does_not_depend_on_the_models_being_read(found, monkeypatch):
+    monkeypatch.setenv("AGENT_REPLAY_CLAUDE", sys.executable)
+    idx, _ = found
+    usual = make_analyst("claude", None, select_models(idx, available=[])).name
+    for other in (select_models(idx, all_models=True), select_models(idx, use=["gpt-6.3"])):
+        assert make_analyst("claude", None, other, index=idx).name == usual != "claude-code/opus"
 
 
 def test_a_new_rule_is_checked_against_the_whole_file_first(found, tmp_path):
@@ -363,7 +411,7 @@ def test_groups_that_no_edit_can_help_cost_nothing(tmp_path, monkeypatch):
     done = diagnose(local, idx, analyst)
     assert done.dropped["no_instruction_file"] >= 30 and done.dropped["rule_repeated_in_file"] == 1
     assert [f.incidents for f in done.fixes] == [3] and done.examined == 1
-    assert "have no instruction file on this machine" in render(summary(local, done))
+    assert "have no known instruction file" in render(summary(local, done))
 
 
 def test_a_repeated_run_without_news_asks_nothing(many, tmp_path):

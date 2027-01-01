@@ -82,6 +82,8 @@ def test_mask_before_clipping_and_search_returns_only_metadata(tmp_path):
         "Cookie: session=canary99",
         "token => 'canary99'",
         "the api key is canary99x",
+        "The password for prod is canary99",
+        "the token for the staging server was canary99",
         "AccountKey=canary99",
         "pw: canary99",
         "redis-cli -h db -a canary99 ping",
@@ -98,6 +100,8 @@ def test_common_secret_names_are_masked(text):
     "text",
     [
         "max_tokens=4096",
+        "API key: never print it in a reply",
+        "Password: ask the user for it",
         "tokens: 5000",
         "3 passed, 1 failed",
         "access key rotation happens in 2027",

@@ -57,6 +57,8 @@ def percent(value):
 def report(args):
     with closing(Index.open()) as idx:
         selection = select_models(idx, use=args.use_model, all_models=args.all_models)
+        if sys.stderr.isatty() and not args.recent:
+            print("Reading every session in scope. --recent 500 is faster.", file=sys.stderr)
         found = mine_index(
             idx,
             source=args.source,
@@ -78,7 +80,7 @@ def suggest_fixes(args):
         selection = select_models(idx, use=args.use_model, all_models=args.all_models)
         analyst = None
         if args.analyst and not args.dry_run:
-            analyst = make_analyst(args.analyst, args.analyst_model, selection, args.rates)
+            analyst = make_analyst(args.analyst, args.analyst_model, selection, args.rates, idx)
         result = suggest(
             idx,
             selection,

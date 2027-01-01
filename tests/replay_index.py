@@ -62,7 +62,7 @@ def write_index(path: Path, sessions: list[dict]) -> Path:
                         f"{sess['id']}:{seq}",
                         sess["id"],
                         seq,
-                        1_700_000_000.0 + seq,
+                        sess.get("ts", 1_700_000_000.0) + seq,
                         kind,
                         1 if extra.get("final") else 0,
                         extra.get("author_kind") or _author(kind),

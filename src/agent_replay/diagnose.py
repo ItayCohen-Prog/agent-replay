@@ -26,10 +26,10 @@ from .fixes import Edit, Evidence, Fix, local, problems, read_rules, render_diff
 from .history import ledger, save_fixes
 from .incidents import Cluster, Incident, Rule, Triage, triage
 from .index import Index, mask
-from .models import Selection
+from .models import Selection, select_models
 from .sandbox import ExecutionError
 
-VERSION = 2
+VERSION = 3
 BATCH = 6
 PATIENCE = 24
 SYSTEM = """You find instructions that made a coding agent behave in a way its user did not want, and you \
@@ -442,6 +442,34 @@ def _answers(text: str, size: int) -> dict[int, dict | None] | None:
         return None
 
 
+_LABEL = re.compile(r"\b(?:(?:the|this|rule|case) ){0,2}(?P<label>[RC]\d+)\b(?: (?:rule|case)\b)?", re.I)
+
+
+def _name_labels(text: str, finding: dict, lead: Lead, table: dict) -> str:
+    """R1 and C1 are labels from the packet and mean nothing to the reader, so say what they stand for."""
+    # R2 can also be a product the user talks about.
+    spoken = " ".join(
+        [rule.text for rule, _ in table.values()]
+        + [f"{i.request} {i.answer} {i.feedback}" for i in lead.cluster.incidents]
+    )
+    used = set(re.findall(r"\b[RC]\d+\b", spoken))
+
+    def name(mark: re.Match) -> str:
+        label = mark["label"]
+        known = label in table or label[0] == "C" and int(label[1:]) <= BATCH
+        if label in used or not known:
+            return mark[0]
+        if label[0] == "C":
+            said = "this case" if label == finding.get("case") else "another case"
+        elif label == finding.get("rule"):
+            said = "this rule"
+        else:
+            said = f'the rule "{_clip(table[label][0].text, 60)}"'
+        return said[0].upper() + said[1:] if mark.start() == 0 else said
+
+    return _LABEL.sub(name, text)
+
+
 def _fix(finding: dict, lead: Lead, table: dict) -> Fix | str:
     """Turn a finding into a checked edit of a file on disk, or say why it cannot be used."""
     rule, path = table.get(str(finding.get("rule") or ""), (None, None))
@@ -457,13 +485,19 @@ def _fix(finding: dict, lead: Lead, table: dict) -> Fix | str:
     evidence = [
         Evidence(session_id=i.session_id, seq=i.prompt_seq) for i in lead.cluster.representatives(5)
     ]
+
+    def prose(value) -> str:
+        return _name_labels(str(value), finding, lead, table)
+
+    if prose(finding.get("new") or "") != str(finding.get("new") or ""):
+        return "puts a label from the packet into the file"
     try:
         fix = Fix(
-            title=str(finding["title"])[:200],
+            title=prose(finding["title"])[:200],
             cause=cause,
-            root_cause=str(finding["root_cause"])[:2000],
-            expected=str(finding["expected"])[:1000],
-            guard=str(finding.get("guard") or "")[:1000],
+            root_cause=prose(finding["root_cause"])[:2000],
+            expected=prose(finding["expected"])[:1000],
+            guard=prose(finding.get("guard") or "")[:1000],
             edits=[
                 Edit(
                     path=short_path(path),
@@ -678,7 +712,8 @@ def diagnose(
                         rule = table.get(str(found[i].get("rule")))
                         outcome = {"fix": result.model_dump(), "rule": rule and rule[0].key}
                     else:
-                        outcome = {"rejected": result, "title": str(found[i].get("title"))[:200]}
+                        title = _name_labels(str(found[i].get("title")), found[i], lead, table)
+                        outcome = {"rejected": result, "title": title[:200]}
                 cache.put(key, outcome)
                 answers.append((lead, outcome))
             queue[:0] = again
@@ -744,9 +779,14 @@ def summary(triage: Triage, done: Diagnosis) -> dict:
     }
 
 
-def make_analyst(target: str, model: str | None, selection: Selection, rates=None) -> Analyst:
+def make_analyst(
+    target: str, model: str | None, selection: Selection, rates=None, index: Index | None = None
+) -> Analyst:
     """Default to the user's most used Claude model, which already knows their setup."""
     if target == "claude":
+        if not model and selection.mode != "default" and index:
+            # Which sessions to read says nothing about who should read them.
+            selection = select_models(index)
         used = next((c.model for c in selection.choices if c.family == "claude" and c.sessions), None)
         return ClaudeAnalyst(model or used or "opus")
     if not model:
@@ -784,20 +824,24 @@ _DROPPED = {
     "rule_already_changed": "blame a rule that is no longer in its file",
     "rule_file_not_found": "blame a rule whose file is not on this machine",
     "rule_repeated_in_file": "blame a rule that is in its file more than once, so no edit is safe",
-    "no_instruction_file": "have no instruction file on this machine to change",
+    "no_instruction_file": "have no known instruction file on this machine to change",
     "one_off_without_a_rule": "happened once with no rule involved",
 }
+
+
+def _count(n: int, noun: str) -> str:
+    return f"{n:,} {noun}{'' if n == 1 else 's'}"
 
 
 def render(result: dict) -> str:
     local, model, spent = result["local"], result["model"], result["model"]["usage"]
     lines = [
-        f"Read {local['sessions_scanned_locally']:,} sessions on this machine: "
-        f"{local['turns_flagged']:,} flagged turns, {local['unique_incidents']:,} incidents, "
-        f"{local['clusters']:,} clusters, {local['cases']} worth asking a model about."
+        f"Read {_count(local['sessions_scanned_locally'], 'session')} on this machine: "
+        f"{_count(local['turns_flagged'], 'flagged turn')}, {_count(local['unique_incidents'], 'incident')}, "
+        f"{_count(local['clusters'], 'cluster')}, {local['cases']} worth asking a model about."
     ]
     if blind := local["incidents_without_readable_rules"]:
-        lines.append(f"{blind:,} incidents come from sessions that did not record their rules.")
+        lines.append(f"{_count(blind, 'incident')} came from sessions that did not record their rules.")
     dropped = local["dropped_before_model"]
     if dropped:
         parts = [f"{n:,} {_DROPPED[why]}" for why, n in sorted(dropped.items(), key=lambda d: -d[1])]
@@ -817,7 +861,7 @@ def render(result: dict) -> str:
         )
     cost = f", ${spent['cost_usd']:.2f}" if spent["cost_usd"] is not None else ""
     lines.append(
-        f"{model['analyst']} read {model['cases_read']} cases for {spent['total_tokens']:,} tokens"
+        f"{model['analyst']} read {_count(model['cases_read'], 'case')} for {spent['total_tokens']:,} tokens"
         f" ({spent['cached_tokens']:,} cached{cost}). Stopped: {model['stopped']}."
     )
     if spent["weekly_after"] is not None:
@@ -857,7 +901,7 @@ def render_fix(item: dict) -> str:
     lines = [
         f"{fix.id}  {fix.title}",
         f"  Cause: {fix.root_cause}",
-        f"  Seen in {fix.incidents} incidents, {fix.sessions} sessions: {seen}",
+        f"  Seen in {_count(fix.incidents, 'incident')}, {_count(fix.sessions, 'session')}: {seen}",
         f"  Expect: {fix.expected}",
     ]
     if fix.guard:

@@ -30,7 +30,17 @@ session content appears here.
 | 36 | Paying for cases without a cure | Groups from clients that record no instructions can never lead to an edit, but the model read them first. Twenty-four of those ended the run before the one real finding. |
 
 Every blocker was reproduced on synthetic data first, then fixed with a regression test. Rounds
-1 to 36 all ended in REJECT.
+1 to 36 all ended in REJECT. Round 37 found no blocker and accepted the work, which was then merged.
+
+After the merge we installed it on the machine whose archive is measured here and used it there. That
+showed three things no review had: T3 Code loads Claude Code plugins too and then lists each tool twice,
+a full report reads 560 MB of tool output and takes 40 seconds without saying so, and a fix could mention
+"R3", a label only the model had seen. A follow-up fixed those and the smaller notes from round 37. One
+note was that identical closing lines could make separate corrections look like copies. The obvious
+repair, comparing the requests, was wrong: on the real archive it split seven true copies, because one
+host shows a notice where another shows the request. Round 38 rejected the first version of that follow-
+up: its new test passed only where Claude Code is installed, and a narrower filter let the client's own
+notes through as instructions when its config folder has another name.
 
 Reviewers worked by building small archives and running the real importer, not by reading the
 diff. That is how they found that most defects sat in the seams: between a client's file format
@@ -83,6 +93,7 @@ them each setting found.
 | The same after round 32, default stop, 3 runs | 6, 5, 6 | 64,300 to 71,900 each |
 | The same after round 34, default stop, 3 runs | 6, 6, 6 | 67,700 to 69,400 each |
 | The same after round 36, default stop, 6 runs | 6, 6, 6, 6, 6, 6 | 66,600 to 81,500 each |
+| The merged version, installed, default stop, 1 run | 5 | 75,139 |
 
 The five default runs proposed 6, 7, 7, 6 and 6 fixes. All but two belong to one of the six problems. In one
 run, the sixth find is an edit to a neighboring rule with the same effect. We have not tested the two extra
@@ -101,10 +112,10 @@ corrected that, and the next three runs proposed 7, 6 and 6.
 Since round 32, a proposed new rule is compared with the whole files before it is accepted. That took one or
 two extra calls per run. Those runs proposed 8, 5 and 7 fixes. One of them missed the server rule.
 
-Round 34 showed that two different rules on one topic were merged because they share words. Now only
-the analyst, with an exact quote from the file, can call a rule a repeat. The next three runs proposed 7, 7 and 6
-fixes. Running the last one
-again without new sessions cost nothing. We have not tested the proposals outside the six.
+Round 34 showed that two different rules on one topic were merged because they share words. Now only the
+analyst, with an exact quote from the file, can call a rule a repeat. The next three runs proposed 7, 7
+and 6 fixes. Running the last one again without new sessions cost nothing. We have not tested the
+proposals outside the six.
 
 Round 36 showed that groups no edit can help were read first and could use up the patience of a run. On
 this archive 7 groups had no instruction file to edit, and 178 remain. The first three runs after that fix
@@ -113,7 +124,8 @@ question to the analyst asked only whether an older rule covers the new one full
 each list something the other lacks. It now also asks whether a user needs both. In the next three runs,
 at 66,600 to 76,600 tokens, the phone rule came once each time, and the runs proposed 6, 7 and 7 fixes.
 
-Over all 23 default runs the count is 6 of 6 twenty-two times and 5 of 6 once.
+The first run of the installed version missed one of the six, an edit backed by a single incident. Over
+all 24 default runs the count is 6 of 6 twenty-two times and 5 of 6 twice.
 
 The first version did not fail because the model was weak. It was allowed to skip a case without
 saying so. Asking for a verdict on every case, in smaller batches, with the strongest evidence

@@ -135,7 +135,7 @@ def build_server(
     def diagnose(source, project, recent, models, all_models, limit, sends):
         with closing(Index.open()) as idx:
             selection = select_models(idx, use=models, all_models=all_models)
-            reader = make_analyst(analyst, analyst_model, selection) if sends else None
+            reader = make_analyst(analyst, analyst_model, selection, index=idx) if sends else None
             return suggest(
                 idx, selection, reader, source=source, project=project, recent=recent, usage_limit=limit
             )
