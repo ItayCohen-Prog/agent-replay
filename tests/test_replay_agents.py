@@ -41,6 +41,9 @@ if "crash" in prompt:
 if "limited" in prompt:
     emit({"type": "result", "is_error": True, "subtype": "success", "api_error_status": 429, "result": "x"})
     sys.exit(1)
+if "dropped" in prompt:
+    emit({"type": "result", "is_error": True, "subtype": "success", "result": "x"})
+    sys.exit(1)
 # A helper model can write more text than the one that leads.
 HELPER = {"claude-haiku-5-5": {"outputTokens": 900}} if "deploy" in prompt else {}
 seen = {
@@ -224,6 +227,8 @@ def test_a_command_counts_only_when_it_runs(line, ran):
 def test_failures_are_reported_and_processes_reaped(solver):
     with pytest.raises(ExecutionError, match="429"):
         solver.call("limited")
+    with pytest.raises(ExecutionError, match="reported an API error"):
+        solver.call("dropped")
     with pytest.raises(ExecutionError, match="without a result"):
         solver.call("crash")
     solver.timeout = 1

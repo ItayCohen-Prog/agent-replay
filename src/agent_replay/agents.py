@@ -130,7 +130,9 @@ def _parse(raw: bytes) -> Reply:
     if result is None:
         raise ExecutionError("Claude Code ended without a result")
     if result.get("is_error"):
-        reason = result.get("api_error_status") or result.get("subtype") or "error"
+        # A turn cut off by the API still has the subtype "success".
+        kind = str(result.get("subtype") or "success")
+        reason = result.get("api_error_status") or ("an API error" if kind == "success" else kind)
         raise ExecutionError(f"Claude Code reported {str(reason)[:80]}")
     per_model = result.get("modelUsage") or {}
     usage = result.get("usage") or {}

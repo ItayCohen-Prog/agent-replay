@@ -232,9 +232,9 @@ Measured on one developer's real setup, with six fixes exactly as the tool propo
 
 | | Before | After |
 | --- | --- | --- |
-| Nine cases that reproduced the bad behavior | 0 of 44 | 38 of 45 |
+| Nine cases that reproduced the bad behavior | 0 of 44 | 39 of 44 |
 | Eight guard cases that had to stay the same | 40 of 40 | 40 of 40 |
-| Tokens per trial, mostly cached | 363,000 | 319,000 |
+| Tokens per trial, mostly cached | 343,000 | 315,000 |
 
 Finding those fixes took 59,693 tokens for 3,634 sessions. One fix showed no benefit and one was too narrow until it was edited. [Full results, method and limits](docs/BUILD_STORY.md#the-experiment).
 

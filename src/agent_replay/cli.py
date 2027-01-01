@@ -163,6 +163,7 @@ def run(args):
         repeat=args.repeat,
         fix=fix,
         jobs=args.jobs,
+        keep=args.keep_answers,
     )
     if not args.no_save:
         record(result)
@@ -324,6 +325,12 @@ def parser():
             )
             p.add_argument("--effort", choices=["low", "medium", "high", "xhigh", "max"])
             p.add_argument("--jobs", type=positive, default=1, help="trials to run at the same time")
+            p.add_argument(
+                "--keep-answers",
+                type=Path,
+                metavar="DIR",
+                help="save each trial's tool calls and answer in an empty private folder",
+            )
             p.add_argument("--model")
             p.add_argument(
                 "--allow-send",

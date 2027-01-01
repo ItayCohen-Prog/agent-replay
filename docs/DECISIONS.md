@@ -110,7 +110,7 @@ archive against six instruction problems found by hand.
 | Setting | Groups read | Tokens | Problems found |
 | --- | --- | --- | --- |
 | Everything in scope, 5 runs | 168 | 138,000 to 141,000 | 6, 5, 6, 6 and 6 of 6 |
-| Default, stop after 24 dry groups | 54 | about 60,000 | 6 of 6 |
+| Default, stop after 24 dry groups, 5 runs | 54 | 58,000 to 60,200 | 6 of 6 in every run |
 
 Every find came in the first 30 groups, so the default loses nothing here and
 reads less than half. Three changes made the difference between missing issues and finding

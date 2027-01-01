@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import statistics
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
+from pathlib import Path
 
 from .adapters import Adapter, Imported, InvalidAnswer
 from .evals import (
@@ -100,8 +102,16 @@ def _grade(
     trial.status, trial.detail = "pass", "All checks passed"
 
 
-def _trial(task, attempt, variant, files, home, adapter, sandbox) -> Trial:
-    trial = Trial(task.id, attempt, variant)
+def _keep(folder: Path, trial: Trial, answer: Submission):
+    """Save what the agent did, so a surprising score can be explained."""
+    path = folder / f"{trial.task_id}-{trial.attempt}-{trial.variant}.json"
+    shown = answer.model_dump(mode="json", include={"trace", "output", "files"})
+    with open(path, "x", encoding="utf-8", opener=lambda p, flags: os.open(p, flags, 0o600)) as f:
+        json.dump(asdict(trial) | shown, f, indent=2, ensure_ascii=False)
+
+
+def _trial(task, attempt, variant, files, home, adapter, sandbox, keep=None) -> Trial:
+    trial, answer = Trial(task.id, attempt, variant), None
     start = time.monotonic()
     try:
         # Match the canonical file order in EvalTask.fingerprint, in both arms.
@@ -130,6 +140,8 @@ def _trial(task, attempt, variant, files, home, adapter, sandbox) -> Trial:
     except (ValueError, OSError):
         trial.detail = "Invalid workspace, verifier response or runtime"
     trial.elapsed_ms = round((time.monotonic() - start) * 1000)
+    if keep and isinstance(answer, Submission):
+        _keep(keep, trial, answer)
     return trial
 
 
@@ -199,6 +211,7 @@ def run_suite(
     repeat: int = 1,
     fix: Fix | None = None,
     jobs: int = 1,
+    keep: Path | None = None,
 ) -> dict:
     if not tasks or not 1 <= repeat <= 50 or any(not t.checks for t in tasks):
         raise ValueError("supply reviewed tasks with checks and 1 to 50 trials")
@@ -210,6 +223,10 @@ def run_suite(
         raise ValueError("tasks with home files need --claude")
     if not sandbox and any(isinstance(c, PythonGrader) for t in tasks for c in t.checks):
         raise ValueError("Python checks require a sandbox")
+    if keep:
+        keep.mkdir(parents=True, mode=0o700, exist_ok=True)
+        if any(keep.iterdir()):
+            raise ValueError(f"{keep} is not empty")
     started = datetime.now(UTC).isoformat()
     plan = []
     for task in tasks:
@@ -222,7 +239,7 @@ def run_suite(
         for attempt in range(1, repeat + 1):
             # Alternate which variant runs first to reduce order effects.
             for variant, files, home in variants if attempt % 2 else reversed(variants):
-                plan.append((task, attempt, variant, files, home, adapter, sandbox))
+                plan.append((task, attempt, variant, files, home, adapter, sandbox, keep))
     if jobs == 1:
         trials = [_trial(*item) for item in plan]
     else:

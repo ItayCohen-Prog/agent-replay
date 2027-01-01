@@ -70,6 +70,20 @@ def test_parallel_trials_keep_their_order_and_pairs():
     assert run_suite([tasks[0]], Fixture(), repeat=6, fix=FIX)["comparison"]["p_value"] == 0.03125
 
 
+def test_kept_answers_explain_a_score_and_never_overwrite(tmp_path):
+    folder = tmp_path / "answers"
+    run_suite([task("improve"), task("timeout")], Fixture(), fix=FIX, keep=folder)
+    # A trial without an answer leaves no file.
+    names = ["improve-1-baseline.json", "improve-1-proposed.json"]
+    assert sorted(p.name for p in folder.iterdir()) == names
+    saved = json.loads((folder / names[1]).read_text())
+    assert (saved["status"], saved["output"], saved["trace"]) == ("pass", "hidden answer", None)
+    assert saved["files"] == {"a": "correct"}
+    assert [p.stat().st_mode & 0o777 for p in (folder, folder / names[1])] == [0o700, 0o600]
+    with pytest.raises(ValueError, match="not empty"):
+        run_suite([task("improve")], Fixture(), keep=folder)
+
+
 def test_unknown_and_zero_cost_are_distinct():
     assert summarize([Trial("x", 1, "baseline")])["success_rate"] is None
     assert summarize([Trial("x", 1, "baseline")])["known_cost_usd"] is None

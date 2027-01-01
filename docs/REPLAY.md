@@ -124,6 +124,8 @@ What the agent can and cannot reach:
 - It can use the internet, because the client needs the model. It cannot reach services on this machine's loopback address, such as Session Viewer. Other devices on your network stay reachable.
 - It runs without permission prompts. Only run tasks you reviewed.
 
+Add `--keep-answers DIR` to save each trial's tool calls, final answer and changed files in an empty folder that only you can read. Use it when a score surprises you. In our own experiment it showed that a fake command, not the fix, was at fault. The run ledger itself never stores answers.
+
 Cursor rules with `alwaysApply: true` in the task are also loaded, so you can test their wording here. That does not test Cursor itself.
 
 Tasks for this solver can use these extra fields.
