@@ -379,6 +379,7 @@ def dedupe(incidents: list[Incident]) -> list[Incident]:
 _CLAUDE_FILE = re.compile(
     r"^(?:Contents of (/\S+?|/[^\n]+?\.mdc?)(?: \([^\n]*\))?:?|# (/[^\n]+?\.mdc?))[ \t]*$", re.M
 )
+_INSTRUCTIONS = re.compile(r"/(?:AGENTS(?:\.override)?|CLAUDE(?:\.local)?|GEMINI)\.md$|/\.claude/rules/")
 _CURSOR_FILE = re.compile(
     r'<always_applied_workspace_rule name="([^"\n]+)">(.*?)</always_applied_workspace_rule>', re.S
 )
@@ -395,7 +396,7 @@ def instruction_files(context: str) -> dict[str, str]:
         body = context[mark.end() : marks[i + 1].start() if i + 1 < len(marks) else len(context)]
         path = mark.group(1) or mark.group(2)
         # Claude Code lists its own notes the same way. They are not instructions the user wrote.
-        if not re.search(r"/\.claude/.*/memory/", path):
+        if "/memory/" not in path or _INSTRUCTIONS.search(path):
             files[path] = body.partition("</system-reminder>")[0].strip()
     for mark in _CODEX_FILE.finditer(context):
         directory = (mark.group(1) or "").strip()

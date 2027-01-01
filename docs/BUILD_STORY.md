@@ -38,7 +38,9 @@ a full report reads 560 MB of tool output and takes 40 seconds without saying so
 "R3", a label only the model had seen. A follow-up fixed those and the smaller notes from round 37. One
 note was that identical closing lines could make separate corrections look like copies. The obvious
 repair, comparing the requests, was wrong: on the real archive it split seven true copies, because one
-host shows a notice where another shows the request.
+host shows a notice where another shows the request. Round 38 rejected the first version of that follow-
+up: its new test passed only where Claude Code is installed, and a narrower filter let the client's own
+notes through as instructions when its config folder has another name.
 
 Reviewers worked by building small archives and running the real importer, not by reading the
 diff. That is how they found that most defects sat in the seams: between a client's file format

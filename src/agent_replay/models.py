@@ -119,7 +119,7 @@ class Selection:
         if self.sessions_excluded:
             top = ", ".join(list(self.other_models)[:4])
             rows.append(
-                f"  Skipped {self.sessions_excluded} sessions on other or unlabelled models"
+                f"  Skipped {self.sessions_excluded} session{'' if self.sessions_excluded == 1 else 's'} on other or unlabelled models"
                 + (f" ({top}{', …' if len(self.other_models) > 4 else ''})" if top else "")
                 + ". Use --all-models or --use-model to change this."
             )

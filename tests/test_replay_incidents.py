@@ -213,9 +213,11 @@ def test_instruction_files_from_each_host():
     assert instruction_files(claude) == {"/home/u/.claude/CLAUDE.md": "# A", "/srv/p/AGENTS.md": "B"}
     codex = "# AGENTS.md instructions for /srv/p\n\n<INSTRUCTIONS>\nMine\n\n--- project-doc ---\n\nTheirs\n</INSTRUCTIONS>"
     assert instruction_files(codex) == {"~/.codex/AGENTS.md": "Mine", "/srv/p/AGENTS.md": "Theirs"}
-    notes = "Contents of /home/u/.claude/projects/shop/memory/MEMORY.md (memory):\n\nNote"
-    assert instruction_files(notes) == {}, "the client wrote these itself"
-    assert instruction_files("Contents of /srv/memory/AGENTS.md:\n\nB") == {"/srv/memory/AGENTS.md": "B"}
+    for folder in (".claude", ".claude-work", ".other/claude"):
+        notes = f"Contents of /home/u/{folder}/projects/-srv-shop/memory/MEMORY.md (memory):\n\nNote"
+        assert instruction_files(notes) == {}, "the client wrote these itself"
+    for path in ("/srv/memory/AGENTS.md", "/srv/p/.claude/worktrees/w/memory/CLAUDE.md"):
+        assert instruction_files(f"Contents of {path}:\n\nB") == {path: "B"}
     template = (
         "# AGENTS.md instructions for <dir>\n\n<INSTRUCTIONS>\nNotes on the format\n</INSTRUCTIONS>"
     )
