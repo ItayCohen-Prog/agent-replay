@@ -20,6 +20,8 @@ dependencies = [
     "brotli>=1.2.0",
     "mcp>=1.26,<2",
     "pydantic>=2.10,<3",
+    "tree-sitter>=0.25,<1",
+    "tree-sitter-bash>=0.25,<1",
 ]
 
 [project.urls]

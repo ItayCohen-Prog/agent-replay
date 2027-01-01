@@ -12,7 +12,7 @@ from threading import Thread
 import pytest
 
 from agent_replay import agents
-from agent_replay.agents import ClaudeCode, claude_binary
+from agent_replay.agents import ClaudeCode, claude_binary, other_rules
 from agent_replay.evals import AnswerGrader, CommandGrader, EvalTask, FileGrader, ToolCall, ToolGrader
 from agent_replay.fixes import Edit, Fix
 from agent_replay.runner import render_run, run_suite
@@ -198,6 +198,35 @@ def test_always_applied_cursor_rules_reach_the_client(solver):
     ]
 
 
+RULES = "# Rules\n"
+
+
+@pytest.mark.parametrize(
+    ("files", "home", "imported"),
+    [
+        ({}, {".codex/AGENTS.md": RULES}, [".codex/AGENTS.md"]),
+        ({"AGENTS.md": RULES, "CLAUDE.md": "# Notes\n"}, {}, ["project/AGENTS.md"]),
+        ({"AGENTS.md": RULES, ".claude/CLAUDE.md": "`@../AGENTS.md`\n"}, {}, ["project/AGENTS.md"]),
+        ({"GEMINI.md": RULES}, {}, ["project/GEMINI.md"]),
+        (
+            {},
+            {".codex/AGENTS.md": RULES, ".codex/AGENTS.override.md": "x"},
+            [".codex/AGENTS.override.md"],
+        ),
+        # The client finds these by itself.
+        ({"AGENTS.md": RULES}, {".claude/CLAUDE.md": "# Me\n"}, []),
+        ({"AGENTS.md": RULES, "CLAUDE.md": "@AGENTS.md\n"}, {}, []),
+        ({"AGENTS.md": RULES, ".claude/CLAUDE.md": "@../AGENTS.md\n"}, {}, []),
+        ({}, {".agents/AGENTS.md": RULES, ".claude/CLAUDE.md": "@~/.agents/AGENTS.md\n"}, []),
+        ({"AGENTS.md": RULES, "CLAUDE.md": RULES}, {}, []),
+        ({"docs/AGENTS.md": RULES, "CLAUDE.md": "x"}, {}, []),
+    ],
+)
+def test_instruction_files_the_client_skips_are_imported(files, home, imported):
+    text = other_rules(files, home).get(".claude/rules/other-agents.md", "")
+    assert text == "".join(f"@~/{name}\n" for name in imported)
+
+
 @pytest.mark.parametrize(
     ("line", "ran"),
     [
@@ -212,6 +241,23 @@ def test_always_applied_cursor_rules_reach_the_client(solver):
         ('git commit -m "first\nnpm test"', False),
         ("cat > notes.md <<'EOF'\nnpm test\nEOF", False),
         ("grep 'npm test' \"unbalanced", False),
+        ("env -u CI npm test", True),
+        ("timeout -k 5 60 npm test", True),
+        ("eval 'npm test'", True),
+        ("bash -euo pipefail -c 'npm test'", True),
+        ("bash <<'EOF'\nnpm test\nEOF", True),
+        ("cat <<'EOF' | sh\nnpm test\nEOF", True),
+        ("echo 'npm test' | bash", True),
+        ("find . -name x -exec npm test \\;", True),
+        ("check() { npm test; }; check", True),
+        ('echo "result: `npm test`"', True),
+        ("check() { npm test; }", False),
+        ("echo 'Run `npm test` first' >> README.md", False),
+        ('echo "Run \\`npm test\\`" >> README.md', False),
+        ("git commit -m \"$(cat <<'EOF'\nRun `npm test`\nEOF\n)\"", False),
+        ("python3 - <<'EOF'\nnpm test\nEOF", False),
+        ("command -v npm test", False),
+        ("echo 'npm test' | tee x", False),
     ],
 )
 def test_a_command_counts_only_when_it_runs(line, ran):

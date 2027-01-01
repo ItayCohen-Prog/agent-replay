@@ -124,8 +124,8 @@ of unflagged replies hide one. The archive and hand labels belong to one person,
 other numbers elsewhere.
 
 A user can still set a limit, as a share of the weekly plan. We read the plan's
-own usage figure from the client before and after each batch. It moves in steps of
-1%, so the limit is approximate for small runs.
+own usage figure from the client's reply to each batch and stop 1% early, because the
+figure moves in steps of 1%. The limit is therefore approximate for small runs.
 
 ## Judge the models people use now
 
@@ -160,8 +160,11 @@ task by itself, including tasks that did not reproduce the problem. Add guard
 tasks for behavior that must survive, since deleting every gate would also "fix"
 an approval problem. Judge actions instead of wording where possible. Our first check searched
 the whole tool input, so an agent that wrote "npm test" into a file passed a check
-for running it. Commands are now split the way a shell would and matched from their
-first word. As in [Anthropic's guidance](https://www.anthropic.com/research/demystifying-evals-for-ai-agents),
+for running it. Our second split lines with regular expressions, and backticks in a
+commit message still counted. Checks now read the line with the
+[tree-sitter Bash grammar](https://github.com/tree-sitter/tree-sitter-bash) and match
+each command from its first word. We rejected bashlex, whose GPL license does not fit this
+project. As in [Anthropic's guidance](https://www.anthropic.com/research/demystifying-evals-for-ai-agents),
 keep trial outcomes separate from harness failures. In Python checks, attribute
 exceptions in workspace code to the candidate. A syntax error in the verifier is a
 grader error. Never edit the user's files.
@@ -176,7 +179,9 @@ not mounted. The client receives the current access token without the refresh
 token, so a leak ends within hours and the copy cannot sign the user out. A trial
 does not start when that token is about to expire. The client needs the internet
 but nothing on this machine, where Session Viewer serves the whole archive without
-a login. [pasta](https://passt.top/passt/about/), which rootless Podman already
+a login. Claude Code skips Codex's personal rules, Gemini's rules and an `AGENTS.md`
+beside a `CLAUDE.md`. We measured this with 17 file layouts. The runner imports such files when a task includes
+them. Otherwise a fix to them would change nothing and look useless. [pasta](https://passt.top/passt/about/), which rootless Podman already
 uses, gives each trial its own network stack with no route to the host's loopback.
 An agent can still send data out, so this runner is for tasks the operator
 reviewed. Fake commands on the path stand in for servers. Other

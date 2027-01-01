@@ -21,19 +21,13 @@ _ABORT = re.compile(
     r"|(?:Turn ended \(|^Run )(?:failed|error|cancel|interrupted|declined|aborted|expired|timed_out)",
     re.I,
 )
-_CORRECTIONS = (
-    "that's wrong",
-    "that is wrong",
-    "not what i asked",
-    "try again",
-    "incorrect",
-    "doesn't work",
-    "does not work",
-    "still failing",
-    "you missed",
-    "wrong,",
-    "wrong.",
-    "undo that",
+# Only clear corrections. The suggest command casts a wider net because a model reads each case.
+_CORRECTION = re.compile(
+    r"\b(?:that(?:'s| is) wrong|not what i (?:asked|meant|wanted)|i (?:already |just )?(?:told|asked) you|"
+    r"i already (?:said|approved|answered)|why (?:are|did|do) you (?:\w+ )?(?:ask|stop)\w*|stop asking|"
+    r"you (?:missed|forgot|ignored|broke)|try again|incorrect|do(?:es)? not work|do(?:es)?n'?t work|"
+    r"still (?:broken|failing|wrong)|undo that)\b|\bwrong[,.]",
+    re.I,
 )
 _TEST = re.compile(
     r"\bAssertionError\b|\b[1-9]\d* (?:tests? )?failed\b"
@@ -61,7 +55,7 @@ _TRIGGERS = {
     ),
     Category.PERMISSION_DENIED: re.compile("|".join(_PERMISSION), re.I),
     Category.MISSING_PATH: re.compile("|".join(_MISSING), re.I),
-    Category.USER_CORRECTION: re.compile("|".join(re.escape(p) for p in _CORRECTIONS), re.I),
+    Category.USER_CORRECTION: _CORRECTION,
 }
 
 
@@ -188,7 +182,7 @@ def _scan(index: Index, row) -> list[FailureHit]:
                 prompt, answered = None, False
                 continue
             # A correction is evidence about the preceding attempt.
-            if kind == "user" and prompt is not None and any(term in lower for term in _CORRECTIONS):
+            if kind == "user" and prompt is not None and _CORRECTION.search(text):
                 hits.append(FailureHit(session_id, Category.USER_CORRECTION, "", seq, kind, prompt))
             prompt, prompt_kind, answered = seq, kind, False
         elif kind == "output" and row["final"]:

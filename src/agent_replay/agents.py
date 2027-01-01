@@ -239,7 +239,7 @@ class ClaudeCode:
     def solve(
         self, prompt: str, files: dict[str, str], home: dict[str, str] | None = None
     ) -> Submission:
-        home = {**cursor_rules(files), **(home or {})}
+        home = {**cursor_rules(files), **other_rules(files, home or {}), **(home or {})}
         reply, changes = self.call(
             prompt, files=files, home=home, options=["--dangerously-skip-permissions"]
         )
@@ -264,6 +264,43 @@ def cursor_rules(files: dict[str, str]) -> dict[str, str]:
             if re.search(r"^alwaysApply:\s*true\s*$", head.group(1), re.M):
                 rules[f".claude/rules/{name.replace('/', '-').lstrip('.')}.md"] = text[head.end() :]
     return rules
+
+
+_CODE = re.compile(r"```.*?```|`[^`\n]*`", re.S)
+
+
+def other_rules(files: dict[str, str], home: dict[str, str]) -> dict[str, str]:
+    """Import instruction files that Claude Code skips, such as Codex's own, so a fix to them is tested.
+
+    Measured with the real client: it reads AGENTS.md only where no CLAUDE.md sits next to it.
+    """
+    tree = {name: text for name, text in home.items()} | {f"project/{n}": t for n, t in files.items()}
+    loaded = [n for n in tree if n.startswith((".claude/rules/", "project/.claude/rules/"))]
+    loaded += ["project/CLAUDE.local.md"]
+    for folder in ("", ".claude/", "project/"):
+        names = [f"{folder}CLAUDE.md"] + (["project/.claude/CLAUDE.md"] if folder == "project/" else [])
+        loaded += [n for n in names if n in tree] or [f"{folder}AGENTS.md"]
+    loaded = [name for name in loaded if name in tree]
+    for name in loaded:  # Grows while imports are followed.
+        for target in re.findall(r"(?:^|(?<=\s))@([~\w./-]+)", _CODE.sub("", tree[name])):
+            inside = target.startswith("~/")
+            path = (
+                target[2:] if inside else os.path.normpath(os.path.join(os.path.dirname(name), target))
+            )
+            if path in tree and path not in loaded:
+                loaded.append(path)
+    known = {tree[name] for name in loaded}
+    skipped = []
+    for name, text in tree.items():
+        folder, base = os.path.split(name)
+        nested = folder.startswith("project/") and folder not in {"project/.codex", "project/.gemini"}
+        if base not in {"AGENTS.md", "AGENTS.override.md", "CLAUDE.md", "GEMINI.md"} or nested:
+            continue
+        overridden = base == "AGENTS.md" and os.path.join(folder, "AGENTS.override.md") in tree
+        if name not in loaded and text not in known and "/skills/" not in name and not overridden:
+            skipped.append(f"@~/{name}\n")
+            known.add(text)
+    return {".claude/rules/other-agents.md": "".join(skipped)} if skipped else {}
 
 
 def write_tree(root: Path, files: dict[str, str]) -> None:

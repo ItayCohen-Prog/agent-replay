@@ -288,6 +288,7 @@ def home_files(home: Path, names: list[str]) -> dict[str, str]:
 
 
 def save_task(task: EvalTask, path: Path) -> None:
+    path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
     with open(path, "x", encoding="utf-8", opener=lambda p, flags: os.open(p, flags, 0o600)) as f:
         f.write(task.model_dump_json(indent=2) + "\n")
 

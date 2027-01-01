@@ -32,6 +32,7 @@ _NARROWS = re.compile(
     re.I,
 )
 _WORD = re.compile(r"[^\W_]{2,}")
+_RULES = re.compile(r"(?:^|/)(?:AGENTS|AGENTS\.override|CLAUDE|GEMINI)\.md$|\.mdc$")
 
 
 class Edit(Contract):
@@ -105,8 +106,12 @@ def replace_once(text: str, edit: Edit) -> str:
 def apply_fix(
     fix: Fix, files: dict[str, str], home: dict[str, str]
 ) -> tuple[dict[str, str], dict[str, str]]:
-    """Change copies of the instruction files in a task. The longest matching path wins."""
+    """Change copies of the instruction files in a task. The longest matching path wins.
+
+    Identical instruction files are usually one file with two names, so they change together.
+    """
     trees = {"files": dict(files), "home": dict(home)}
+    followed = set()
     for edit in fix.edits:
         path = "/" + edit.path.removeprefix("~/").lstrip("/")
         names = [(name, where) for where, tree in trees.items() for name in tree]
@@ -119,14 +124,19 @@ def apply_fix(
             owners = [
                 (name, where)
                 for name, where in names
-                if re.search(r"(?:^|/)(?:AGENTS|CLAUDE|GEMINI)\.md$|\.mdc$", name)
-                and trees[where][name].count(edit.old) == 1
+                if _RULES.search(name) and trees[where][name].count(edit.old) == 1
             ]
             owners = owners if len(owners) == 1 else []
         if not owners:
             raise ValueError(f"the task does not include {edit.path}")
         name, where = max(owners, key=lambda pair: len(pair[0]))
-        trees[where][name] = replace_once(trees[where][name], edit)
+        before = trees[where][name]
+        if (name, where, edit.old, edit.new) in followed:
+            continue
+        for other, side in names:
+            if (other, side) == (name, where) or _RULES.search(other) and trees[side][other] == before:
+                trees[side][other] = replace_once(before, edit)
+                followed.add((other, side, edit.old, edit.new))
     for tree in trees.values():
         validate_tree(tree)
     return trees["files"], trees["home"]

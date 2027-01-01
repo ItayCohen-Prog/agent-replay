@@ -263,11 +263,15 @@ Open **Replay** in the web UI. **Signals** shows what went wrong and links each 
 agent-replay report                       # failure signals for the models you use now
 agent-replay suggest                      # local sort and a token estimate, sends nothing
 agent-replay suggest --analyst claude     # propose fixes with your Claude Code login
-agent-replay extract "$SESSION_ID" --seq "$PROMPT_SEQ" -o "$HOME/evals/case.json"
+
+# Turn a case into a task: the rule file the fix edits, the project files, and what must happen.
+agent-replay extract "$SESSION_ID" --seq "$PROMPT_SEQ" --home .claude/CLAUDE.md \
+  --repo "$REPO" --file package.json --file tests/cart.test.js \
+  --require-command "npm test" -o "$HOME/evals/case.json"
 agent-replay run "$HOME/evals" --claude claude-opus-5-5 --fix "$FIX_ID" --repeat 5
 ```
 
-Use the session ID and the number after `extract --seq` in the text report, or `prompt_seq` in JSON. A correction points back to the earlier user request. Extraction without a check creates a draft. Review for private information before sharing or sending anything. `--usage-limit 10` keeps a `suggest` run within 10% of your weekly plan. Agent Replay never edits your repository or collector data. A connected MCP host may forward tool results to its provider.
+Use the session ID and the number after `extract --seq` in the text report, or `prompt_seq` in JSON. A correction points back to the earlier user request. Include the files the agent needs to do the work. For a rule in the repository, use `--file AGENTS.md` instead of `--home`. A task needs at least one check before it can run. Review for private information before sharing or sending anything. `--usage-limit 10` keeps a `suggest` run within 10% of your weekly plan. Agent Replay never edits your repository or collector data. A connected MCP host may forward tool results to its provider.
 
 [Task format, adapters and example comparisons](docs/REPLAY.md) · [Claude Code, Codex and T3 Code setup](plugins/README.md) · [Design decisions and research](docs/DECISIONS.md) · [How it was built](docs/BUILD_STORY.md)
 

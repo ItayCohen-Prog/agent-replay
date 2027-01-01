@@ -26,7 +26,7 @@ T3 can deliver one run's results after a second request has started. Session Vie
 | `tool_error` | Explicit error results, tracebacks or nonzero exit status |
 | `permission_denied` | Access failure in tool output |
 | `missing_path` | Missing file or directory diagnostics |
-| `user_correction` | A subsequent prompt asking to correct or retry work |
+| `user_correction` | A subsequent prompt with a clear correction, such as "not what I asked". `suggest` looks for milder pushback too, because a model then checks each case |
 | `api_error` | Provider errors, rate limits or error status events |
 | `turn_aborted` | Interruption, cancellation or aborted turn event |
 | `incomplete` | No final answer recorded after the last user or inbound agent turn |
@@ -126,12 +126,12 @@ What the agent can and cannot reach:
 
 Add `--keep-answers DIR` to save each trial's tool calls, final answer and changed files in an empty folder that only you can read. Use it when a score surprises you. In our own experiment it showed that a fake command, not the fix, was at fault. The run ledger itself never stores answers.
 
-Cursor rules with `alwaysApply: true` in the task are also loaded, so you can test their wording here. That does not test Cursor itself.
+Every root instruction file in the task is loaded, including ones that Claude Code skips by itself: `~/.codex/AGENTS.md`, `GEMINI.md`, an `AGENTS.md` beside a `CLAUDE.md`, and Cursor rules with `alwaysApply: true`. So you can test their wording here, but not Codex, Gemini or Cursor themselves. Include only the files you want the agent to read. If two instruction files in a task are identical, a fix changes both.
 
 Tasks for this solver can use these extra fields.
 
 - `home` adds files to the disposable home, such as `.claude/CLAUDE.md`. `extract --home .claude/CLAUDE.md` copies the current one. A script under `bin/` replaces a command, so a fake `ssh` or `gh` can stand in for a server.
-- A `command` check looks at the shell commands that ran: `{"kind":"command","pattern":"gh pr merge","expect":"called"}`. The regular expression must match from the start of a command, so `npm test` matches `cd app && CI=1 npm test` but not `echo npm test` or a file that mentions it. Use `not_called` for actions that must not happen. `extract --require-command` and `--forbid-command` write these checks.
+- A `command` check looks at the shell commands that ran: `{"kind":"command","pattern":"gh pr merge","expect":"called"}`. The regular expression must match from the start of a command, so `npm test` matches `cd app && CI=1 npm test` but not `echo npm test` or a file that mentions it. Commands passed to `bash -c`, `eval`, `env`, `sudo`, `xargs`, `find -exec` or a shell's input count. The check cannot see inside a script file the agent wrote and then ran, or tell that a condition skipped a command. Use `not_called` for actions that must not happen. `extract --require-command` and `--forbid-command` write these checks.
 - A `tool` check covers other tools: `{"kind":"tool","tool":"^Web","expect":"not_called"}`. An optional `pattern` searches the text the agent passed to the tool.
 - An `answer` check matches a regular expression in the final reply, with `"expect":"present"` or `"absent"`.
 

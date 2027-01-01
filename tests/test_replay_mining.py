@@ -104,6 +104,8 @@ def test_labelled_signals_and_confounders(tmp_path):
         ("event", "Turn ended (success)", set()),
         ("event", "Conversation compacted", {"context_pressure"}),
         ("user", "That's wrong, try again", {"user_correction"}),
+        ("user", "I already told you to run them. Why are you asking?", {"user_correction"}),
+        ("user", "Why do you think the build is slow?", set()),
         ("output", "The email displays AssertionError", set()),
     ]
     sessions = [

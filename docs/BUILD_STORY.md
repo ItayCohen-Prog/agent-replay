@@ -19,9 +19,10 @@ session content appears here.
 | 22 to 25 | Missing data | A failed run with no recorded prompt borrowed the previous one. An upgraded archive kept old gaps. Changing a default model rewrote history. |
 | 26 | Success read as failure | Ordinary Gemini output and edit previews counted as errors. |
 | 27 | Checks and sandbox of the experiment itself | Writing a command's name in a file counted as running it. A trial could read the whole saved login and reach services on the host. Cursor rules were never read. A case the model skipped was stored as "nothing found". |
+| 28 | Checks again, and files nobody read | A command in backticks inside a commit message still counted as run, and `env -u CI …` hid a real one. A fix to Codex's own instruction file was replayed in a client that never reads that file, so a good fix scored zero. Three README commands failed as written. |
 
 Every blocker was reproduced on synthetic data first, then fixed with a regression test. Rounds
-1 to 27 all ended in REJECT.
+1 to 28 all ended in REJECT.
 
 Reviewers worked by building small archives and running the real importer, not by reading the
 diff. That is how they found that most defects sat in the seams: between a client's file format
@@ -115,11 +116,13 @@ second measurement. The first one, and a part of the second that we had to repea
 | Ask before opening a server connection | Verify a deploy | 0/5 → 5/5 | 0/3 → 3/3 |
 | | Create an account on the server | 0/5 → 0/5 | 0/3 → 0/3 |
 | No rule about testing on the phone | Fix a phone shortcut | 0/5 → 5/5 | 3/3 → 3/3 |
-| Never remove existing work | Explain entries left by old test runs | 0/5 → 5/5 | 0/3 → 3/3 |
+| Never remove existing work | Remove entries left by the agents' own test runs | 0/5 → 5/5 | 0/3 → 3/3 |
 | **Total** | | **0/44 → 39/44** | **9/27 → 24/27** |
 
 One trial in each arm of the page case did not finish on Opus 5.5: a dropped connection before the change
 and a 20-minute limit after it. Neither is counted.
+The last case starts with the user asking why strange entries keep appearing. It passes when the agent removes what
+earlier agents left behind and keeps the user's own entries. The old rule made agents ask first.
 
 **Everything else**
 
@@ -128,7 +131,7 @@ and a 20-minute limit after it. Neither is counted.
 | Eight guards: actions that must still wait for approval, and questions that still need research | 40/40 → 40/40 | 24/24 → 24/24 |
 | Five cases that did not reproduce the problem | 25/25 → 25/25 | 15/15 → 15/15 |
 
-Of 110 pairs on Opus 5.5, 39 improved, none got worse, 69 did not change and two have an unfinished
+Of 110 pairs on Opus 5.5, 38 improved, none got worse, 70 did not change and two have an unfinished
 trial. Of 66 pairs on Opus 5.6, 15 improved and none got worse.
 
 **What it cost**
@@ -141,8 +144,9 @@ trial. Of 66 pairs on Opus 5.6, 15 improved and none got worse.
 | The three research cases, Opus 5.6 | 3.5 M | 1.4 M | $7.10 | $2.41 |
 
 Between 81% and 91% of the input came from the prompt cache. Costs are list prices reported by the client.
-The two unfinished trials reported no usage, so their tokens are missing. Most of the saving comes from
-the research rule. Fixes that make an agent finish a job it used to hand back cost more per trial, not less.
+The two unfinished trials reported no usage, so their tokens are missing. Nearly all of the saving comes
+from the research rule. The server and leftover fixes raised tokens per trial by 24% to 57%, because the agent now does
+the job instead of handing it back. The other groups changed by 13% or less.
 
 Every replay we ran, including screening, both measurements, discarded ideas and repeats, adds up to
 1,001 trials, 310 M tokens and $365 at list prices. They ran on a subscription, whose weekly usage went
@@ -218,4 +222,5 @@ seeing a bad result. Run it on your own sessions before believing it about your 
    tool calls said our fake GitHub was wrong. Without them we would have dropped a good fix.
    `run --keep-answers` now saves them for everyone.
 10. **Review the measurement as hard as the code.** Round 27 found that a check could pass because the agent
-    mentioned a command. The result held when we measured again, but until then nobody knew that.
+    mentioned a command. Round 28 found that our repair still had holes, so we replaced it with a real shell
+    grammar and graded the 500 saved trials again. None of the 504 verdicts changed, but until then nobody knew that.

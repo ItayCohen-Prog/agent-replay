@@ -103,3 +103,23 @@ def test_diff_and_files_round_trip(tmp_path):
         load_fix(saved)
     with pytest.raises(ValidationError):
         Fix.model_validate({**good.model_dump(), "command": "rm"})
+
+
+def test_two_names_for_one_file_change_together():
+    """Otherwise the client reads the old wording next to the new one."""
+    text = "# Rules\n\n- Ask before every merge.\n"
+    fix = Fix(
+        title="Narrow it",
+        cause="instruction",
+        root_cause="The rule covers merges the user asked for.",
+        expected="It merges when told to.",
+        edits=[
+            Edit(path=path, old="before every merge", new="before a merge nobody asked for")
+            for path in ("~/.codex/AGENTS.md", "~/.claude/CLAUDE.md")
+        ],
+    )
+    home = {".codex/AGENTS.md": text, ".claude/CLAUDE.md": text, "notes.md": text}
+    _, after = apply_fix(fix, {}, home)
+    assert "nobody asked for" in after[".codex/AGENTS.md"]
+    assert after[".codex/AGENTS.md"] == after[".claude/CLAUDE.md"]
+    assert after["notes.md"] == text

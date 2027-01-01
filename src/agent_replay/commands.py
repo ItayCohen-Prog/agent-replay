@@ -1,72 +1,174 @@
-"""Split a shell command line into the commands it runs, so a check can tell running from mentioning."""
+"""List the commands a shell line runs, so a check can tell running a command from mentioning it."""
 
 from __future__ import annotations
 
 import re
-import shlex
 from os.path import basename
 
-_HEREDOC = re.compile(
-    r"<<-?[ \t]*(['\"]?)([\w.-]+)\1([^\n]*)\n.*?(?:\n[ \t]*\2[ \t]*(?=\n|\Z|\))|\Z)", re.S
-)
-_COMMENT = re.compile(r"(?m)(?:^|(?<=[\s;]))#[^\n]*$")
-_NESTED = re.compile(r"\$\(((?:[^()]|\([^()]*\))*)\)|`([^`]*)`")
-_ASSIGN = re.compile(r"[A-Za-z_]\w*\+?=")
-_KEYWORDS = {"do", "then", "else", "elif", "if", "while", "until", "!", "{", "}", "time"}
-_WRAPPERS = {"sudo", "env", "nohup", "command", "exec", "nice", "timeout", "stdbuf", "xargs", "setsid"}
-_SHELLS = {"bash", "sh", "zsh", "dash"}
+import tree_sitter_bash
+from tree_sitter import Language, Node, Parser
+
+_BASH = Language(tree_sitter_bash.language())
+_SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
+# Programs that run another program, with the options that take a separate value.
+_WRAPPERS = {
+    "command": "",
+    "doas": "-C -u",
+    "env": "-u --unset -C --chdir -S --split-string",
+    "exec": "-a",
+    "ionice": "-c -n -p",
+    "nice": "-n --adjustment",
+    "nohup": "",
+    "setsid": "",
+    "stdbuf": "-i -o -e",
+    "sudo": "-u --user -g --group -h --host -p --prompt -C -D --chdir -T -R",
+    "time": "-f --format -o --output",
+    "timeout": "-s --signal -k --kill-after",
+    "xargs": "-I -n -P -L -d -s -a -E --max-args --max-procs --delimiter --arg-file",
+}
+_OPAQUE = {"raw_string", "ansi_c_string", "comment", "heredoc_start", "heredoc_end"}
 
 
-def _words(line: str) -> list[str]:
-    lexer = shlex.shlex(line, posix=True, punctuation_chars=";&|()\n")
-    lexer.whitespace, lexer.whitespace_split, lexer.commenters = " \t\r", True, ""
-    return list(lexer)
+def _text(node: Node) -> str:
+    return (node.text or b"").decode(errors="replace")
 
 
-def _unwrap(words: list[str]) -> list[str]:
-    """Drop what comes before the program: assignments, keywords and wrappers such as timeout 60."""
-    while words:
-        if words[0] in _KEYWORDS or _ASSIGN.match(words[0]):
-            words = words[1:]
-        elif basename(words[0]) in _WRAPPERS:
-            words = words[1:]
-            while words and (
-                words[0].startswith("-") or re.fullmatch(r"\d+(?:\.\d+)?[smhd]?", words[0])
-            ):
-                words = words[1:]
-        else:
-            break
-    return words
+def _value(node: Node) -> str:
+    """What the program receives for one word, with quotes and escapes removed."""
+    text = _text(node)
+    if node.type in {"raw_string", "ansi_c_string"}:
+        return text[text.index("'") + 1 : -1]
+    if node.type == "string":
+        return re.sub(r'\\(["\\$`])', r"\1", text[1:-1].replace("\\\n", ""))
+    if node.type in {"concatenation", "command_name"}:
+        return "".join(_value(child) for child in node.children)
+    if node.type in {"word", "number"}:
+        return re.sub(r"\\(.)", r"\1", text, flags=re.S)
+    return text
+
+
+def _unwrap(words: list[str]) -> tuple[list[str], list[str]]:
+    """Drop wrappers such as `timeout 60`. Also return scripts given as text, as in env -S."""
+    scripts = []
+    while words and (name := basename(words[0])) in _WRAPPERS:
+        valued, rest = _WRAPPERS[name].split(), words[1:]
+        if name == "command" and rest and re.fullmatch(r"-\w*[vV]\w*", rest[0]):
+            break  # command -v only looks a program up.
+        while rest and (rest[0].startswith("-") or name == "env" and re.match(r"\w+=", rest[0])):
+            flag = rest.pop(0)
+            if flag in valued and rest:
+                value = rest.pop(0)
+                if name == "env" and flag in {"-S", "--split-string"}:
+                    scripts.append(value)
+            elif flag == "--":
+                break
+        words = rest[1:] if name == "timeout" else rest
+    return words, scripts
+
+
+def _scripts(words: list[str]) -> list[str]:
+    """Shell code that a program receives as an argument."""
+    program, rest = basename(words[0]), words[1:]
+    if program == "eval":
+        return [" ".join(rest)]
+    if program in _SHELLS:
+        while rest and rest[0].startswith(("-", "+")):
+            flag = rest.pop(0)
+            if flag.endswith("o") and rest:
+                rest.pop(0)  # bash -euo pipefail
+            if re.fullmatch(r"-\w*c\w*", flag):
+                return rest[:1]
+    return []
+
+
+def _reads_stdin(words: list[str]) -> bool:
+    flags_only = all(re.fullmatch(r"-[a-z]*|-", w) and "c" not in w for w in words[1:])
+    return basename(words[0]) in _SHELLS and ("-s" in words or flags_only)
+
+
+def _redirected(node: Node) -> list[str]:
+    """The heredoc or herestring text given to a command."""
+    found = []
+    for child in [*node.children, *(node.parent.children if node.parent else [])]:
+        if child.type == "heredoc_redirect":
+            found += [_text(part) for part in child.children if part.type == "heredoc_body"]
+        elif child.type == "herestring_redirect":
+            found += [_value(part) for part in child.children if part.is_named]
+    return found
+
+
+def _stdin(node: Node, words_of: dict[int, list[str]]) -> list[str]:
+    """Text a shell reads from its own redirect, or from cat, echo or printf before a pipe."""
+    found = _redirected(node)
+    step = node.parent if node.parent and node.parent.type == "redirected_statement" else node
+    while (pipe := step.parent) and pipe.type == "pipeline" and pipe.named_children[0] == step:
+        step = pipe
+    if not pipe:
+        return found
+    if pipe.type == "pipeline":
+        source = pipe.named_children[pipe.named_children.index(step) - 1]
+    elif pipe.type == "heredoc_redirect" and pipe.parent:
+        source = pipe.parent  # The grammar hangs the rest of the pipe on the heredoc.
+    else:
+        return found
+    if source.type == "redirected_statement":
+        source = source.child_by_field_name("body") or source
+    words = words_of.get(source.id) or [""]
+    if words == ["cat"]:
+        found += _redirected(source)
+    elif words[0] in {"echo", "printf"}:
+        text = " ".join(w for w in words[1:] if not re.fullmatch(r"-[neE]+", w))
+        found.append(text.replace("\\n", "\n"))
+    return found
 
 
 def simple_commands(line: str, depth: int = 0) -> list[str]:
-    """Return each command as its words joined by single spaces. Quoted text and heredocs are data."""
-    if depth > 3:
+    """Return each command as its words joined by single spaces.
+
+    Quoted text, comments, heredocs and functions nobody calls are data, unless a shell runs them.
+    """
+    if depth > 4:
         return []
-    line = _HEREDOC.sub(lambda m: m.group(3) + "\n", line.replace("\\\n", " "))
-    line = re.sub(r"\d?>&\d|&(?=>)", " ", line)
-    nested = [a or b for a, b in _NESTED.findall(line)]
-    try:
-        words = _words(line)
-    except ValueError:
-        try:
-            words = _words(_COMMENT.sub("", line))
-        except ValueError:
-            # Unbalanced quotes: fall back to separators alone.
-            words = [
-                w for part in re.split(r"([;&|()\n]+)", line) for w in (part.split(" ") or [part]) if w
+    root = Parser(_BASH).parse(line.encode(errors="replace")).root_node
+    nodes, functions, words_of = [], {}, {}
+    stack: list[tuple[Node, str]] = [(root, "")]
+    while stack:
+        node, owner = stack.pop()
+        if node.type in _OPAQUE:
+            continue
+        if node.type == "function_definition" and (name := node.child_by_field_name("name")):
+            owner = _text(name)
+            functions.setdefault(owner, [])
+        if node.type == "command":
+            words_of[node.id] = [
+                _value(child)
+                for child in node.children
+                if child.is_named
+                and child.type != "variable_assignment"
+                and "redirect" not in child.type
             ]
-    found, current = [], []
-    for word in [*words, ";"]:
-        if word and not set(word) - set(";&|()\n"):
-            if program := _unwrap(current):
-                found.append(" ".join([basename(program[0]), *program[1:]]))
-                flags = [i for i, w in enumerate(program) if re.fullmatch(r"-\w*c", w)]
-                if basename(program[0]) in _SHELLS and flags and len(program) > flags[0] + 1:
-                    found += simple_commands(program[flags[0] + 1], depth + 1)
-            current = []
-        else:
-            current.append(word)
-    for inner in nested:
-        found += simple_commands(inner, depth + 1)
+            nodes.append((node, owner))
+        stack += [(child, owner) for child in reversed(node.children)]
+    found: list[str] = []
+    for node, owner in nodes:
+        words, scripts = _unwrap(words_of[node.id])
+        ran = functions[owner] if owner else found
+        if words:
+            words[0] = basename(words[0])
+            ran.append(" ".join(words))
+            scripts += _scripts(words)
+            if _reads_stdin(words):
+                scripts += _stdin(node, words_of)
+            for i, word in enumerate(words):
+                if words[0] == "find" and word in {"-exec", "-execdir", "-ok"}:
+                    inner = words[i + 1 :]
+                    ends = [inner.index(end) for end in (";", "+") if end in inner]
+                    ran.append(" ".join(inner[: min(ends)] if ends else inner))
+        for script in scripts:
+            ran += simple_commands(script, depth + 1)
+    pending = list(functions)
+    while called := [f for f in pending if any(c.split(" ", 1)[0] == f for c in found)]:
+        for name in called:
+            pending.remove(name)
+            found += functions[name]
     return list(dict.fromkeys(found))
