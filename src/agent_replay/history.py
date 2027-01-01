@@ -5,8 +5,13 @@ import os
 import sqlite3
 from contextlib import closing
 from datetime import UTC, datetime
+from itertools import groupby
 from pathlib import Path
 
+from sklearn.feature_extraction.text import ENGLISH_STOP_WORDS
+
+from .fixes import Fix, status
+from .incidents import _WORD
 from .index import default_db_path
 
 
@@ -45,8 +50,72 @@ def save_fixes(fixes: list[dict]) -> None:
         )
 
 
+# Measured on 1,662 pairs of fixes with a shared turn, from 25 real runs: 98% of pairs that edit the same
+# words and 89% of new rules on the same topic score higher. A duplicate in the list costs less than a
+# hidden fix.
+ALIKE = 0.25
+
+
+def _said(fix: dict) -> set[str]:
+    """The words of a fix, without the part of the rule that it only copies."""
+    edit = fix["edits"][0]
+    added = set(_WORD.findall(edit["new"].lower())) - set(_WORD.findall(edit["old"].lower()))
+    prose = " ".join([fix["title"], fix["root_cause"], fix["expected"]]).lower()
+    return (set(_WORD.findall(prose)) | added) - ENGLISH_STOP_WORDS
+
+
+def _likeness(new: dict, old: dict) -> float:
+    """How much two fixes say the same thing, or zero when they are different fixes."""
+    shared = {(e["session_id"], e["seq"]) for e in new["evidence"]} & {
+        (e["session_id"], e["seq"]) for e in old["evidence"]
+    }
+    if not shared or new["cause"] != old["cause"] or len(new["edits"]) + len(old["edits"]) > 2:
+        return 0
+    a, b = new["edits"][0], old["edits"][0]
+    # Two edits of different sentences are two fixes. So is an edit that keeps the words the other one changes.
+    apart = a["old"] not in b["old"] and b["old"] not in a["old"]
+    if a["path"] != b["path"] or apart or (b["old"] and b["old"] in a["new"]):
+        return 0
+    x, y = (_said(f) for f in (new, old))
+    score = len(x & y) / max(1, len(x | y))
+    return score if score >= ALIKE else 0
+
+
+def _current(fixes: list[dict]) -> list[dict]:
+    """Fold an untested fix into the one that a later run wrote for the same problem.
+
+    A model words the same fix differently each time, so its ID differs too. One fix stands for at most one
+    of an earlier run, because that run already told its own fixes apart. `replaces` names the older ones.
+    """
+    kept: list[dict] = []
+    for _, run in groupby(fixes, key=lambda f: f["created"]):
+        older = list(run)
+        pairs = [
+            (_likeness(new, old), n, o)
+            for o, old in enumerate(older)
+            if not old["result"] and status(Fix.model_validate(_fields(old))) != "applied"
+            for n, new in enumerate(kept)
+        ]
+        folded: set[int] = set()
+        taken: set[int] = set()
+        for score, n, o in sorted(pairs, key=lambda pair: -pair[0]):
+            if score and n not in taken and o not in folded:
+                taken.add(n)
+                folded.add(o)
+                kept[n]["replaces"].append({"id": older[o]["id"], "title": older[o]["title"]})
+        kept += [{**old, "replaces": []} for o, old in enumerate(older) if o not in folded]
+    return kept
+
+
+def _fields(item: dict) -> dict:
+    return {k: v for k, v in item.items() if k in Fix.model_fields}
+
+
 def saved_fixes(limit: int = 50, *, fix_id: str | None = None, index: Path | None = None) -> list[dict]:
-    """Return proposed fixes with their most recent paired result, if any was recorded."""
+    """Return proposed fixes with their most recent paired result, if any was recorded.
+
+    Asked by ID, return that fix even when a later one replaced it.
+    """
     path = ledger(index)
     if not path.is_file():
         return []
@@ -55,8 +124,8 @@ def saved_fixes(limit: int = 50, *, fix_id: str | None = None, index: Path | Non
         if "fixes" not in tables:
             return []
         rows = db.execute(
-            "SELECT data, created FROM fixes WHERE ? IS NULL OR id=? ORDER BY created DESC, rowid LIMIT ?",
-            (fix_id, fix_id, limit),
+            "SELECT data, created FROM fixes WHERE ? IS NULL OR id=? ORDER BY created DESC, rowid",
+            (fix_id, fix_id),
         ).fetchall()
         results = {}
         if "runs" in tables:
@@ -68,7 +137,8 @@ def saved_fixes(limit: int = 50, *, fix_id: str | None = None, index: Path | Non
                         key: run[key] for key in ("id", "adapter", "summary", "comparison")
                     }
     found = [{**json.loads(data), "created": created} for data, created in rows]
-    return [{**fix, "result": results.get(fix["id"])} for fix in found]
+    found = [{**fix, "result": results.get(fix["id"])} for fix in found]
+    return (found if fix_id else _current(found))[:limit]
 
 
 def history(limit: int = 20, *, run_id: str | None = None, index: Path | None = None) -> list[dict]:

@@ -170,7 +170,7 @@ agent-replay run "$HOME/private-evals" --claude claude-opus-5-5 --fix "$FIX_ID" 
 agent-replay runs "$RUN_ID"
 ```
 
-Only the copies inside the trial change. The order of the two arms alternates. The result lists passes per task before and after, improved and regressed pairs, tokens, cost and an exact two-sided sign test over the pairs that changed. Repeats of one task are not independent evidence, so read the per-task lines before the p-value. `agent-replay fixes` and the **Fixes** tab then show the latest result beside the fix. Judge it on tasks that failed before the change. A task that passes in both arms shows only that nothing broke.
+Only the copies inside the trial change. The order of the two arms alternates. The result lists passes per task before and after, improved and regressed pairs, tokens, cost and an exact two-sided sign test over the pairs that changed. Repeats of one task are not independent evidence, so read the per-task lines before the p-value. `agent-replay fixes` and the **Fixes** tab then show the latest result beside the fix. A later run can word the same fix differently. The list then shows the newest and names the earlier ones, whose IDs still work. This compares words, so now and then it lists a fix twice or folds two that are close. Tested and applied fixes are always listed. Judge it on tasks that failed before the change. A task that passes in both arms shows only that nothing broke.
 
 If some tasks still fail, the edit is too narrow. Export it, change the wording and replay the file. The new version is saved next to the first.
 

@@ -18,6 +18,7 @@ interface Fix {
   evidence: Array<{ session_id: string; seq: number }>;
   diff: string;
   status: "open" | "applied" | "changed" | "file not found";
+  replaces?: Array<{ id: string; title: string }>;
   result: { id: string; adapter: string; summary: Record<string, Arm> } | null;
 }
 
@@ -78,6 +79,18 @@ function Card({ fix }: { fix: Fix }) {
             </a>
           ))}
         </dd>
+        {!!fix.replaces?.length && (
+          <>
+            <dt>Earlier</dt>
+            <dd>
+              {fix.replaces.map((older) => (
+                <div key={older.id}>
+                  {older.title} <code>{older.id}</code>
+                </div>
+              ))}
+            </dd>
+          </>
+        )}
         <dt>Replay</dt>
         <dd>
           {before && after && fix.result ? (

@@ -200,7 +200,11 @@ def load_fix(path: Path) -> Fix:
     """Read a fix file, including one exported with fixes ID --json and edited since."""
     data = json.loads(read_bytes(path))
     if isinstance(data, dict):
-        data = {k: v for k, v in data.items() if k not in {"id", "created", "result", "diff", "status"}}
+        data = {
+            k: v
+            for k, v in data.items()
+            if k not in {"id", "created", "result", "diff", "status", "replaces"}
+        }
     fix = Fix.model_validate(data)
     if found := problems(fix):
         raise ValueError(f"{path} {', '.join(found)}")
