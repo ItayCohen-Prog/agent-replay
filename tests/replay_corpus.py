@@ -163,8 +163,9 @@ class ScriptedAnalyst:
             for rule in self.answers
             if (m := re.search(r"(R\d+) \([^\n]*?\): " + re.escape(rule), head))
         }
-        findings = []
+        findings, verdicts = [], {}
         for block in cases.split("\n## ")[1:]:
+            verdicts[block.split(":")[0]] = "none"
             for rule, answer in self.answers.items():
                 listed = re.search(r"candidate rules: (.*)", block)
                 if rule in names and listed and names[rule] == listed.group(1).split(", ")[0]:
@@ -179,7 +180,7 @@ class ScriptedAnalyst:
         if self.weekly is not None:
             self.weekly += self.step
         return SimpleNamespace(
-            text="```json\n" + json.dumps({"findings": findings}) + "\n```",
+            text="```json\n" + json.dumps({"verdicts": verdicts, "findings": findings}) + "\n```",
             input_tokens=len(prompt) // 4,
             cached_tokens=0,
             output_tokens=50,

@@ -344,7 +344,13 @@ def dedupe(incidents: list[Incident]) -> list[Incident]:
     return list(unique.values())
 
 
-_CLAUDE_FILE = re.compile(r"^Contents of (/\S+?)(?: \([^\n]*\))?:?[ \t]*$", re.M)
+# A path with spaces counts only when it ends like an instruction file, because prose can look alike.
+_CLAUDE_FILE = re.compile(
+    r"^(?:Contents of (/\S+?|/[^\n]+?\.mdc?)(?: \([^\n]*\))?:?|# (/[^\n]+?\.mdc?))[ \t]*$", re.M
+)
+_CURSOR_FILE = re.compile(
+    r'<always_applied_workspace_rule name="([^"\n]+)">(.*?)</always_applied_workspace_rule>', re.S
+)
 _CODEX_FILE = re.compile(
     r"# AGENTS\.md instructions(?: for ([^\n]+))?\s*<INSTRUCTIONS>(.*?)(?:</INSTRUCTIONS>|\Z)", re.S
 )
@@ -356,8 +362,9 @@ def instruction_files(context: str) -> dict[str, str]:
     marks = list(_CLAUDE_FILE.finditer(context))
     for i, mark in enumerate(marks):
         body = context[mark.end() : marks[i + 1].start() if i + 1 < len(marks) else len(context)]
-        if "/memory/" not in mark.group(1):
-            files[mark.group(1)] = body.partition("</system-reminder>")[0].strip()
+        path = mark.group(1) or mark.group(2)
+        if "/memory/" not in path:
+            files[path] = body.partition("</system-reminder>")[0].strip()
     for mark in _CODEX_FILE.finditer(context):
         directory = (mark.group(1) or "").strip()
         parts = re.split(r"\n+--- project-doc ---\n+", mark.group(2))
@@ -366,6 +373,7 @@ def instruction_files(context: str) -> dict[str, str]:
             files["~/.codex/AGENTS.md"] = parts.pop(0).strip()
         if parts:
             files[f"{directory or '.'}/AGENTS.md"] = "\n\n".join(part.strip() for part in parts)
+    files.update((name, body.strip()) for name, body in _CURSOR_FILE.findall(context))
     return files
 
 
@@ -406,7 +414,8 @@ def _instructions(index: Index, session_id: str, cache: dict) -> list[Rule]:
     for sid in ids:
         for row in index.conn.execute(
             "SELECT text, text_len, raw_ref FROM messages WHERE session_id=? AND kind='context' AND "
-            "(instr(text,'Contents of /')>0 OR instr(text,'<INSTRUCTIONS>')>0) ORDER BY seq LIMIT 6",
+            "(instr(text,'Contents of /')>0 OR instr(text,'<INSTRUCTIONS>')>0 OR tool='instructions' "
+            "OR instr(text,'<always_applied_workspace_rule ')>0) ORDER BY seq LIMIT 6",
             (sid,),
         ):
             for path, body in instruction_files(index.full_text(row)).items():
@@ -534,6 +543,7 @@ class Triage:
             "turns_flagged": self.turns_flagged,
             "unique_incidents": len(self.incidents),
             "clusters": len(self.clusters),
+            "incidents_without_readable_rules": sum(not i.files for i in self.incidents),
         }
 
 

@@ -31,7 +31,11 @@ def canonical(model: str) -> str:
     name = re.sub(r"\[[^\]]*\]$", "", model.strip().lower()).rpartition("/")[2]
     previous = None
     while previous != name:
-        previous, name = name, _EFFORT.sub("", _DATE.sub("", name))
+        previous = name
+        name = _DATE.sub("", name)
+        # These are separate releases, not settings of the base model.
+        if not re.search(r"codex-max$|^grok-.*fast$", name):
+            name = _EFFORT.sub("", name)
     return name
 
 

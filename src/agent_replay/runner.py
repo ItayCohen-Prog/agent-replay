@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 from .adapters import Adapter, Imported, InvalidAnswer
 from .evals import (
     AnswerGrader,
+    CommandGrader,
     ContainsGrader,
     EvalTask,
     FileGrader,
@@ -65,7 +66,7 @@ def _grade(
             ok = workspace.get(check.path) == check.equals
         elif isinstance(check, AnswerGrader):
             ok = check.passes(submission.output)
-        elif isinstance(check, ToolGrader):
+        elif isinstance(check, CommandGrader | ToolGrader):
             if submission.trace is None:
                 raise ExecutionError("a tool check needs a solver that records tool calls")
             ok = check.passes(submission.trace)

@@ -1,13 +1,19 @@
 import json
 import time
+from contextlib import closing
 
 import pytest
-from replay_corpus import GATE, PROJECT_FILE, SCOPE, build
+from conftest import index_paths, write_jsonl
+from replay_corpus import GATE, PROJECT_FILE, SCOPE, ScriptedAnalyst, build
 from replay_index import write_index
 
+from agent_replay.diagnose import diagnose
+from agent_replay.fixes import short_path
 from agent_replay.incidents import citations, instruction_files, paragraphs, triage
 from agent_replay.index import Index
 from agent_replay.models import Selection, select_models
+from session_viewer.sources.claude import ClaudeSource
+from session_viewer.sources.cursor import CursorSource
 
 
 def run(path, **options):
@@ -136,6 +142,71 @@ def test_instruction_files_from_each_host():
     assert instruction_files(claude) == {"/home/u/.claude/CLAUDE.md": "# A", "/srv/p/AGENTS.md": "B"}
     codex = "# AGENTS.md instructions for /srv/p\n\n<INSTRUCTIONS>\nMine\n\n--- project-doc ---\n\nTheirs\n</INSTRUCTIONS>"
     assert instruction_files(codex) == {"~/.codex/AGENTS.md": "Mine", "/srv/p/AGENTS.md": "Theirs"}
+
+
+@pytest.mark.parametrize("host", ["claude", "claude-unrendered", "cursor"])
+def test_rules_survive_the_real_importers(env, host):
+    conn, archive, tmp = env
+    shop = tmp / "my shop"
+    shop.mkdir()
+    path = shop / ("AGENTS.md" if host != "cursor" else "money.mdc")
+    path.write_text(PROJECT_FILE)
+    asked = "AGENTS.md requires asking before a test run. May I run them?"
+    turns = [("user", "Fix the cart and run its tests."), ("assistant", asked)]
+    turns += [("user", "Yes, run them. I already told you to."), ("assistant", "All pass.")]
+    rels = []
+    for n in range(2):
+        if host == "cursor":
+            rule = f'<always_applied_workspace_rule name="{path}">{PROJECT_FILE}</always_applied_workspace_rule>'
+            first = f"<rules>\n{rule}\n</rules>\n<user_query>{turns[0][1]}</user_query>"
+            texts = [first, asked, f"<user_query>{turns[2][1]}</user_query>", turns[3][1]]
+            rows = [
+                {"role": role, "message": {"content": text}}
+                for (role, _), text in zip(turns, texts, strict=True)
+            ]
+            rels.append(f"cursor/projects/p/agent-transcripts/a{n}/a{n}.jsonl")
+        else:
+            sid = f"aaaa0000-0000-7000-8000-00000000000{n}"
+            base = {"sessionId": sid, "cwd": str(shop), "version": "2.1"}
+            loaded = {"type": "instructions", "files": [{"path": str(path), "content": PROJECT_FILE}]}
+            notice = {"type": "attachment", "attachment": loaded, **base}
+            if host == "claude":
+                notice["rendered"] = [{"content": f"Contents of {path} (project):\n\n{PROJECT_FILE}"}]
+            rows = [
+                {
+                    "type": role,
+                    "uuid": f"{n}-{i}",
+                    "timestamp": f"2026-12-0{n + 1}T10:00:0{i}Z",
+                    "message": {"role": role, "content": [{"type": "text", "text": text}]},
+                    **base,
+                }
+                for i, (role, text) in enumerate(turns)
+            ]
+            rows.insert(1, {**notice, "uuid": f"{n}-x", "timestamp": f"2026-12-0{n + 1}T10:00:00Z"})
+            rels.append(f"claude-code/projects/-shop/{sid}.jsonl")
+        write_jsonl(archive.path(rels[-1]), rows)
+    index_paths(conn, archive, [ClaudeSource(), CursorSource()], rels)
+    with closing(Index.open(tmp / "index.db")) as idx:
+        found = triage(idx, Selection())
+        analyst = ScriptedAnalyst()
+        done = diagnose(found, idx, analyst)
+    assert [(f.edits[0].old, f.edits[0].path) for f in done.fixes] == [(GATE, short_path(path))]
+
+
+def test_sessions_without_recorded_rules_are_counted(tmp_path):
+    rows = [
+        {
+            "id": "claude:bare",
+            "source": "claude-code",
+            "messages": [
+                ("user", "Fix the cart."),
+                {"kind": "output", "text": "AGENTS.md requires asking. May I?", "final": True},
+                ("user", "Stop asking me. I already said yes."),
+            ],
+        }
+    ]
+    found = run(write_index(tmp_path / "index.db", rows))
+    assert found.funnel()["incidents_without_readable_rules"] == 1
 
 
 def test_paragraphs_stay_verbatim():

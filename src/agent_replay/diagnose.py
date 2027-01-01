@@ -217,7 +217,9 @@ class ClaudeAnalyst:
         self.name = self._agent.name
 
     def ask(self, prompt: str):
-        reply, _ = self._agent.call(prompt, options=["--system-prompt", SYSTEM, "--tools", ""])
+        # Without tools there is nothing to isolate from the network.
+        options = ["--system-prompt", SYSTEM, "--tools", ""]
+        reply, _ = self._agent.call(prompt, options=options, isolated=False)
         return reply
 
 
@@ -284,13 +286,25 @@ def estimate(leads: list[Lead], limit: int | None = None) -> dict:
     }
 
 
-def _findings(text: str) -> list[dict] | None:
-    """Return nothing for malformed output, which is different from an empty list."""
+def _answers(text: str, size: int) -> dict[int, dict | None] | None:
+    """Map each judged case to its finding, or to None when the model found nothing.
+
+    A case the model skipped is left out. Return nothing at all for malformed output.
+    """
     start, end = text.find("{"), text.rfind("}")
     try:
-        items = json.loads(text[start : end + 1])["findings"]
-        return [f for f in items if isinstance(f, dict)]
-    except (ValueError, KeyError, TypeError):
+        reply = json.loads(text[start : end + 1])
+        findings, verdicts = reply["findings"], reply.get("verdicts") or {}
+        answers: dict[int, dict | None] = {}
+        for item in findings:
+            number = re.fullmatch(r"C(\d+)", str(item.get("case")))
+            if number and 1 <= int(number.group(1)) <= size:
+                answers.setdefault(int(number.group(1)) - 1, item)
+        for i in range(size):
+            if str(verdicts.get(f"C{i + 1}", "")).lower() == "none":
+                answers.setdefault(i, None)
+        return answers
+    except (ValueError, KeyError, TypeError, AttributeError):
         return None
 
 
@@ -391,6 +405,7 @@ def diagnose(
     cache = cache or Cache(None)
     by_rule: dict[str, Fix] = {}
     queue, barren = list(leads[:limit]), 0
+    asked: set[str] = set()
     while queue:
         if barren >= patience:
             done.stopped = f"{barren} cases in a row produced no usable fix"
@@ -425,7 +440,7 @@ def diagnose(
                 batch.append((lead, key))
         if batch:
             prompt, table = _batch_prompt([lead for lead, _ in batch])
-            items = None
+            found = None
             for _ in range(2):
                 try:
                     reply = analyst.ask(prompt)
@@ -436,22 +451,23 @@ def diagnose(
                     done.stopped = f"the analyst failed: {error}"
                     break
                 done.usage.add(reply)
-                if (items := _findings(reply.text)) is not None:
+                if (found := _answers(reply.text, len(batch))) is not None:
                     break
             if done.stopped:
                 break
-            if items is None:
-                # Leave these cases out of the cache, so a later run can read them.
-                done.unread += len(batch)
-                batch = []
-            found: dict[int, dict] = {}
-            for item in items or []:
-                number = re.fullmatch(r"C(\d+)", str(item.get("case")))
-                if number and 1 <= int(number.group(1)) <= len(batch):
-                    found.setdefault(int(number.group(1)) - 1, item)
+            again = []
             for i, (lead, key) in enumerate(batch):
+                if found is None or i not in found:
+                    # Ask once more about a skipped case. Never store silence as an answer.
+                    if found is not None and key not in asked:
+                        again.append(lead)
+                    else:
+                        done.unread += 1
+                        barren += 1
+                    asked.add(key)
+                    continue
                 outcome: dict = {}
-                if i in found:
+                if found[i]:
                     result = _fix(found[i], lead, table)
                     if isinstance(result, Fix):
                         rule = table.get(str(found[i].get("rule")))
@@ -460,6 +476,7 @@ def diagnose(
                         outcome = {"rejected": result, "title": str(found[i].get("title"))[:200]}
                 cache.put(key, outcome)
                 answers.append((lead, outcome))
+            queue[:0] = again
         for _, outcome in answers:
             done.examined += 1
             barren += 1
@@ -546,6 +563,8 @@ def render(result: dict) -> str:
         f"{local['turns_flagged']:,} flagged turns, {local['unique_incidents']:,} incidents, "
         f"{local['clusters']:,} clusters, {local['cases']} worth asking a model about."
     ]
+    if blind := local["incidents_without_readable_rules"]:
+        lines.append(f"{blind:,} incidents come from sessions that did not record their rules.")
     if not model["analyst"]:
         plan = result["estimate"]
         return "\n".join(

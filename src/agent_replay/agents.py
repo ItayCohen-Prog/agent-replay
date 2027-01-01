@@ -1,8 +1,9 @@
 """Run Claude Code against copied files in a disposable Bubblewrap home.
 
 The agent sees a private copy of the task workspace and of the user-level instruction files in the
-task. The real home directory, SSH agent and other processes are hidden. The sandbox needs network
-access to reach the model, and the login file is mounted read-only, so only run reviewed tasks.
+task. The real home directory, SSH agent and other processes are hidden. It can reach the internet,
+because the client needs the model, but not services on this machine's loopback. Its login holds
+only the current access token. An agent could still send that token away, so only run reviewed tasks.
 """
 
 from __future__ import annotations
@@ -10,19 +11,23 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
 import tempfile
 import time
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from .evals import MAX_BYTES, Submission, ToolCall, safe_name
 from .sandbox import ExecutionError
 
 HOME = "/home/agent"
 _SKIPPED = {".git", "__pycache__", "node_modules", ".venv", ".pytest_cache", ".ruff_cache"}
+_DNS = "169.254.1.1"
 # Only settings that select the account or endpoint reach the sandbox.
 _AUTH = ("ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN")
 
@@ -43,19 +48,36 @@ def claude_binary() -> Path:
     raise ValueError("Claude Code is not installed. Set AGENT_REPLAY_CLAUDE to its native executable")
 
 
-def _login() -> Path | None:
-    """Refuse a login that expires mid-run. A refresh in the copy could sign the user out."""
+def _login() -> dict | None:
+    """Return the current access token alone. The refresh token and other logins stay outside.
+
+    Refuse one that expires mid-run, since the copy cannot renew it.
+    """
     if any(os.environ.get(name) for name in ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN")):
         return None
     folder = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
     path = folder / ".credentials.json"
     try:
-        expires = json.loads(path.read_text())["claudeAiOauth"]["expiresAt"] / 1000
+        login = json.loads(path.read_text())["claudeAiOauth"]
+        expires, _ = login["expiresAt"] / 1000, login["accessToken"]
     except (OSError, ValueError, KeyError, TypeError):
         raise ValueError("sign in to Claude Code or set ANTHROPIC_API_KEY first") from None
     if expires < time.time() + 900:
         raise ExecutionError("the Claude login is about to expire. Open Claude Code once to renew it")
-    return path
+    kept = ("accessToken", "expiresAt", "scopes", "subscriptionType", "rateLimitTier")
+    return {"claudeAiOauth": {name: login[name] for name in kept if name in login}}
+
+
+def _network() -> list[str]:
+    """Give the sandbox its own network stack, so it cannot reach services on this machine."""
+    if not shutil.which("pasta"):
+        raise ValueError("install pasta (package passt) to keep the agent off this machine's services")
+    command = ["pasta", "--config-net", "--quiet", "--no-map-gw", "--dns-forward", _DNS]
+    command += ["-t", "none", "-u", "none", "-U", "none", "-T"]
+    endpoint = urlsplit(os.environ.get("ANTHROPIC_BASE_URL", ""))
+    # A model served on this machine is the one local service the client needs.
+    local = endpoint.hostname in {"localhost", "127.0.0.1"}
+    return [*command, str(endpoint.port or 80) if local else "none", "--"]
 
 
 @dataclass
@@ -71,8 +93,20 @@ class Reply:
     weekly_used: float | None = None
 
 
+def _readable(value) -> str:
+    """Flatten a tool input. A shell tool's description is not part of what it ran."""
+    if isinstance(value, dict):
+        if isinstance(value.get("command"), str):
+            return value["command"]
+        return "\n".join(filter(None, map(_readable, value.values())))
+    if isinstance(value, list):
+        return "\n".join(filter(None, map(_readable, value)))
+    return "" if value is None else str(value)
+
+
 def _parse(raw: bytes) -> Reply:
     trace, result, weekly = [], None, None
+    speakers: Counter[str] = Counter()
     for line in raw.splitlines():
         try:
             event = json.loads(line)
@@ -80,10 +114,13 @@ def _parse(raw: bytes) -> Reply:
             continue
         kind = event.get("type")
         if kind == "assistant":
+            model = event["message"].get("model")
+            if model and model != "<synthetic>" and not event.get("parent_tool_use_id"):
+                speakers[model] += 1
             for part in event["message"].get("content") or []:
                 if part.get("type") == "tool_use":
-                    value = json.dumps(part.get("input"), ensure_ascii=False)
-                    trace.append(ToolCall(tool=part["name"][:200], input=value[:20_000]))
+                    value = _readable(part.get("input"))[:20_000]
+                    trace.append(ToolCall(tool=part["name"][:200], input=value))
         elif kind == "rate_limit_event":
             windows = (event.get("rate_limit_info") or {}).get("unifiedWindows") or {}
             seen = (windows.get("seven_day") or {}).get("utilization")
@@ -106,7 +143,8 @@ def _parse(raw: bytes) -> Reply:
     else:
         fresh = usage.get("input_tokens", 0) + usage.get("cache_creation_input_tokens", 0)
         cached, written = usage.get("cache_read_input_tokens", 0), usage.get("output_tokens", 0)
-    served = max(per_model, key=lambda n: per_model[n].get("outputTokens", 0), default=None)
+    # Credit the model that led the conversation. Helper models can write more text.
+    served = speakers.most_common(1)[0][0] if speakers else next(iter(per_model), None)
     return Reply(
         str(result.get("result") or "")[:128_000],
         trace[:500],
@@ -136,8 +174,10 @@ class ClaudeCode:
         identity = [str(self.binary), about.st_size, about.st_mtime_ns, model, effort]
         self.fingerprint = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
 
-    def _sandbox(self, root: Path, login: Path | None) -> list[str]:
+    def _sandbox(self, root: Path, isolated: bool) -> list[str]:
         command = ["bwrap", "--unshare-all", "--share-net", "--die-with-parent", "--new-session"]
+        # pasta runs its command as root in a user namespace, where the client refuses to work.
+        command += ["--uid", "1000", "--gid", "1000"]
         command += ["--clearenv", "--ro-bind", "/usr", "/usr"]
         for name in ("bin", "sbin", "lib", "lib64"):
             path = Path("/", name)
@@ -146,12 +186,11 @@ class ClaudeCode:
             elif path.exists():
                 command += ["--ro-bind", str(path), str(path)]
         command += ["--ro-bind", "/etc", "/etc"]
-        for path in ("/run/systemd/resolve", "/nix/store"):
-            command += ["--ro-bind-try", path, path]
+        command += ["--ro-bind-try", "/nix/store", "/nix/store"]
+        resolver = os.path.realpath("/etc/resolv.conf")
+        command += ["--ro-bind", str(root / "resolv.conf") if isolated else resolver, resolver]
         command += ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", "/home"]
         command += ["--bind", str(root / "home"), HOME]
-        if login:
-            command += ["--ro-bind", str(login), HOME + "/.claude/.credentials.json"]
         command += ["--ro-bind", str(self.binary), "/opt/claude"]
         command += ["--chdir", HOME + "/project", "--setenv", "HOME", HOME]
         command += ["--setenv", "PATH", f"{HOME}/bin:/usr/local/bin:/usr/bin:/bin"]
@@ -162,18 +201,32 @@ class ClaudeCode:
                 command += ["--setenv", name, value]
         return command
 
-    def call(self, prompt: str, *, files=None, home=None, options=()) -> tuple[Reply, dict[str, str]]:
-        login = _login()
+    def call(
+        self, prompt: str, *, files=None, home=None, options=(), isolated: bool = True
+    ) -> tuple[Reply, dict[str, str]]:
+        login, network = _login(), _network() if isolated else []
         with tempfile.TemporaryDirectory(prefix="replay-") as folder:
             root = Path(folder)
             project = root / "home/project"
             (root / "home/.claude").mkdir(parents=True)
             project.mkdir()
             write_tree(root / "home", home or {})
+            (root / "resolv.conf").write_text(f"nameserver {_DNS}\n")
+            if login:
+                secret = root / "home/.claude/.credentials.json"
+                secret.touch(mode=0o600)
+                secret.write_text(json.dumps(login))
             write_tree(project, files or {})
             if files and shutil.which("git"):
                 _commit(project)
-            command = [*self._sandbox(root, login), "/opt/claude", "-p", "--model", self.model]
+            command = [
+                *network,
+                *self._sandbox(root, isolated),
+                "/opt/claude",
+                "-p",
+                "--model",
+                self.model,
+            ]
             command += ["--output-format", "stream-json", "--verbose", "--no-session-persistence"]
             command += ["--strict-mcp-config", *options]
             if self.effort:
@@ -184,6 +237,7 @@ class ClaudeCode:
     def solve(
         self, prompt: str, files: dict[str, str], home: dict[str, str] | None = None
     ) -> Submission:
+        home = {**cursor_rules(files), **(home or {})}
         reply, changes = self.call(
             prompt, files=files, home=home, options=["--dangerously-skip-permissions"]
         )
@@ -197,6 +251,17 @@ class ClaudeCode:
             cached_tokens=reply.cached_tokens,
             output_tokens=reply.output_tokens,
         )
+
+
+def cursor_rules(files: dict[str, str]) -> dict[str, str]:
+    """Let Claude Code load always-applied Cursor rules, so their wording can be tested here too."""
+    rules = {}
+    for name, text in files.items():
+        head = re.match(r"---\n(.*?)\n---\n", text, re.S)
+        if ".cursor/rules/" in f"/{name}" and name.endswith(".mdc") and head:
+            if re.search(r"^alwaysApply:\s*true\s*$", head.group(1), re.M):
+                rules[f".claude/rules/{name.replace('/', '-').lstrip('.')}.md"] = text[head.end() :]
+    return rules
 
 
 def write_tree(root: Path, files: dict[str, str]) -> None:
@@ -232,15 +297,27 @@ def read_changes(root: Path, before: dict[str, str]) -> dict[str, str]:
 
 
 def _commit(project: Path) -> None:
-    """Agents behave differently outside a repository, so give each run a clean one."""
+    """Agents behave differently outside a repository, so give each run a clean one.
+
+    This Git runs outside the sandbox, so it must not read configuration from the task.
+    """
     clean = {
         "PATH": os.environ.get("PATH", "/usr/bin"),
-        "HOME": str(project),
+        "HOME": "/nonexistent",
         "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": "/dev/null",
     }
     who = ["-c", "user.name=Replay", "-c", "user.email=replay@localhost", "-c", "commit.gpgsign=false"]
-    for args in (["init", "-q", "-b", "main"], ["add", "-A"], ["commit", "-qm", "Starting state"]):
-        subprocess.run(["git", *who, *args], cwd=project, env=clean, check=True, timeout=30)
+    steps = (
+        ["init", "-q", "-b", "main", "--template="],
+        ["add", "-Af"],
+        ["commit", "-qm", "Starting state"],
+    )
+    try:
+        for args in steps:
+            subprocess.run(["git", *who, *args], cwd=project, env=clean, check=True, timeout=30)
+    except subprocess.SubprocessError:
+        raise ExecutionError("could not create the starting repository") from None
 
 
 def _execute(command: list[str], prompt: bytes, timeout: int) -> bytes:

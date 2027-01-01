@@ -47,7 +47,8 @@ def test_extract_copies_chosen_home_instructions(tmp_path, capsys, monkeypatch):
     (tmp_path / ".claude").mkdir()
     (tmp_path / ".claude/CLAUDE.md").write_text("# Mine\n")
     (tmp_path / ".claude/.credentials.json").write_text("{}")
-    args = ["extract", "claude:fixture-ok", "--require-call", "pytest", "--forbid-call", "git push"]
+    args = ["extract", "claude:fixture-ok", "--require-command", "pytest"]
+    args += ["--forbid-command", "git push"]
     assert main([*args, "--home", "~/.claude/CLAUDE.md"]) == 0
     task = json.loads(capsys.readouterr().out)
     assert task["home"] == {".claude/CLAUDE.md": "# Mine\n"}

@@ -14,6 +14,7 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstra
 
 from session_viewer.segmenter import is_prompt
 
+from .commands import simple_commands
 from .index import Index, mask
 from .mining import mine_session
 from .taxonomy import FailureCategory
@@ -88,8 +89,28 @@ class AnswerGrader(Contract):
         return bool(found) == (self.expect == "present")
 
 
+class CommandGrader(Contract):
+    """Judge the shell commands an agent ran. Writing or printing a command does not count.
+
+    The pattern must match from the start of a command. Needs a solver that records tool calls.
+    """
+
+    kind: Literal["command"] = "command"
+    pattern: Pattern
+    expect: Literal["called", "not_called"] = "called"
+
+    def passes(self, trace: list[ToolCall]) -> bool:
+        found = any(
+            re.match(self.pattern, command, re.S)
+            for call in trace
+            if re.search(r"bash|shell|terminal|command", call.tool, re.I)
+            for command in simple_commands(call.input)
+        )
+        return found == (self.expect == "called")
+
+
 class ToolGrader(Contract):
-    """Judge what the agent did, not what it said. Needs a solver that records tool calls."""
+    """Judge the tools an agent used and the text it passed to them."""
 
     kind: Literal["tool"] = "tool"
     tool: Pattern = "."
@@ -105,11 +126,14 @@ class ToolGrader(Contract):
 
 
 Check = Annotated[
-    ContainsGrader | FileGrader | PythonGrader | AnswerGrader | ToolGrader, Field(discriminator="kind")
+    ContainsGrader | FileGrader | PythonGrader | AnswerGrader | CommandGrader | ToolGrader,
+    Field(discriminator="kind"),
 ]
 
 
 class ToolCall(Contract):
+    """The input is the command for a shell tool, or the text values for any other tool."""
+
     tool: str = Field(min_length=1, max_length=200)
     input: str = Field(default="", max_length=20_000)
 

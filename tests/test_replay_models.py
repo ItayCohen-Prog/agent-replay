@@ -31,6 +31,8 @@ def index(tmp_path, *sessions):
         ("claude-opus-5-6[1m]", ("claude-opus-5-6", "claude", (5, 6))),
         ("anthropic/claude-4.6-opus-high", ("claude-4.6-opus", "claude", (4, 6))),
         ("gpt-6.1-codex-high-fast", ("gpt-6.1-codex", "gpt", (6, 1))),
+        ("gpt-5.1-codex-max", ("gpt-5.1-codex-max", "gpt", (5, 1))),
+        ("grok-4-fast", ("grok-4-fast", "grok", (4, 0))),
         ("o3", ("o3", "gpt", (3, 0))),
         ("gemini-3-flash-preview", ("gemini-3-flash-preview", "gemini", (3, 0))),
         ("composer-2", ("composer-2", "composer", (2, 0))),

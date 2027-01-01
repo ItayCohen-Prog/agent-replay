@@ -112,6 +112,18 @@ def apply_fix(
         names = [(name, where) for where, tree in trees.items() for name in tree]
         owners = [pair for pair in names if path.endswith("/" + pair[0])]
         if not owners:
+            # One file can have several names, such as a CLAUDE.md that links to AGENTS.md.
+            real = Path(edit.path).expanduser().resolve()
+            owners = [p for p in names if p[1] == "home" and (Path.home() / p[0]).resolve() == real]
+        if not owners and edit.old:
+            owners = [
+                (name, where)
+                for name, where in names
+                if re.search(r"(?:^|/)(?:AGENTS|CLAUDE|GEMINI)\.md$|\.mdc$", name)
+                and trees[where][name].count(edit.old) == 1
+            ]
+            owners = owners if len(owners) == 1 else []
+        if not owners:
             raise ValueError(f"the task does not include {edit.path}")
         name, where = max(owners, key=lambda pair: len(pair[0]))
         trees[where][name] = replace_once(trees[where][name], edit)

@@ -71,7 +71,9 @@ class Endless:
         if self.weekly is not None:
             self.weekly += self.step
         return SimpleNamespace(
-            text='{"findings":[]}',
+            text=json.dumps(
+                {"verdicts": {f"C{n}": "none" for n in range(1, BATCH + 1)}, "findings": []}
+            ),
             input_tokens=1000,
             cached_tokens=0,
             output_tokens=10,
@@ -148,6 +150,33 @@ def test_a_malformed_reply_is_retried_then_left_for_another_run(found, tmp_path)
     done = diagnose(local, idx, analyst, cache=cache)
     assert done.usage.calls == 2 and done.unread and not done.fixes
     assert len(diagnose(local, idx, ScriptedAnalyst(), cache=cache).fixes) == 2
+
+
+def test_a_skipped_case_is_asked_again_and_never_stored_as_an_answer(found, tmp_path):
+    idx, local = found
+    cache = Cache(tmp_path / "runs.db")
+    silent = ScriptedAnalyst()
+    reply = silent.ask
+    silent.ask = lambda prompt: setattr(r := reply(prompt), "text", '{"findings":[]}') or r
+    done = diagnose(local, idx, silent, cache=cache)
+    assert done.usage.calls == 2 and done.unread == done.leads and done.examined == 0
+    # One dropped verdict costs one more question, and a later run still reads what stayed open.
+    partial, prompts = ScriptedAnalyst(), []
+    ask = partial.ask
+
+    def forgetful(prompt):
+        answer = ask(prompt)
+        prompts.append(prompt)
+        if len(prompts) == 1:
+            data = json.loads(answer.text.strip("`json\n"))
+            data["findings"] = [f for f in data["findings"] if f["case"] != "C1"]
+            data["verdicts"].pop("C1")
+            answer.text = json.dumps(data)
+        return answer
+
+    partial.ask = forgetful
+    done = diagnose(local, idx, partial, cache=cache)
+    assert len(done.fixes) == 2 and done.unread == 0 and prompts[1].count("## C") == 1
 
 
 def test_a_later_provider_error_keeps_paid_results(many):

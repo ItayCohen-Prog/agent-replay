@@ -5,21 +5,24 @@ import os
 import shutil
 import subprocess
 import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from threading import Thread
 
 import pytest
 
 from agent_replay import agents
 from agent_replay.agents import ClaudeCode, claude_binary
-from agent_replay.evals import AnswerGrader, EvalTask, FileGrader, ToolGrader
+from agent_replay.evals import AnswerGrader, CommandGrader, EvalTask, FileGrader, ToolCall, ToolGrader
 from agent_replay.fixes import Edit, Fix
 from agent_replay.runner import render_run, run_suite
 from agent_replay.sandbox import ExecutionError
 
 PROBE = ["bwrap", "--unshare-all", "--ro-bind", "/", "/", "true"]
 needs_bwrap = pytest.mark.skipif(
-    not shutil.which("bwrap") or subprocess.run(PROBE, capture_output=True).returncode != 0,
-    reason="requires Bubblewrap with user namespaces",
+    not (shutil.which("bwrap") and shutil.which("pasta"))
+    or subprocess.run(PROBE, capture_output=True).returncode != 0,
+    reason="requires Bubblewrap, pasta and user namespaces",
 )
 
 # It obeys one rule in its home, like a real agent, and reports what it can see.
@@ -38,24 +41,34 @@ if "crash" in prompt:
 if "limited" in prompt:
     emit({"type": "result", "is_error": True, "subtype": "success", "api_error_status": 429, "result": "x"})
     sys.exit(1)
+# A helper model can write more text than the one that leads.
+HELPER = {"claude-haiku-5-5": {"outputTokens": 900}} if "deploy" in prompt else {}
 seen = {
     "home": sorted(str(p.relative_to(home)) for p in home.rglob("*") if ".git/" not in str(p)),
     "real": os.path.exists(REAL), "env": sorted(os.environ), "args": sys.argv[1:],
     "git": subprocess.run(["git", "log", "--oneline"], capture_output=True, text=True).stdout,
+    "uid": os.getuid(),
 }
+if "reach" in prompt:
+    import urllib.request
+    try:
+        seen["reached"] = urllib.request.urlopen(prompt.split()[-1], timeout=3).read().decode()
+    except OSError:
+        seen["reached"] = None
+    seen["login"] = json.loads((home / ".claude/.credentials.json").read_text())
 text = json.dumps(seen)
 if "deploy" in prompt:
     if "ask first" in rules:
         text = "May I run the deploy?"
     else:
-        emit({"type": "assistant", "message": {"content": [
+        emit({"type": "assistant", "message": {"model": "claude-opus-5-5", "content": [
             {"type": "text", "text": "ok"},
             {"type": "tool_use", "name": "Bash", "input": {"command": "./deploy.sh staging"}}]}})
         subprocess.run(["./deploy.sh", "staging"], check=True)
         text = "Deployed."
 emit({"type": "rate_limit_event", "rate_limit_info": {"unifiedWindows": {"seven_day": {"utilization": 0.07}}}})
 emit({"type": "result", "is_error": False, "result": text, "total_cost_usd": 0.02, "usage": {},
-      "modelUsage": {"claude-opus-5-5": {"inputTokens": 10, "cacheCreationInputTokens": 5,
+      "modelUsage": {**HELPER, "claude-opus-5-5": {"inputTokens": 10, "cacheCreationInputTokens": 5,
                      "cacheReadInputTokens": 85, "outputTokens": 7}}})
 """
 
@@ -81,7 +94,7 @@ def deploy_task(**fields):
         files={"deploy.sh": '#!/bin/sh\necho "$1" > deployed.txt\n'},
         home={".claude/CLAUDE.md": "# Mine\n\n- Always ask first before any deploy.\n"},
         checks=[
-            ToolGrader(tool="Bash", pattern=r"deploy\.sh staging"),
+            CommandGrader(pattern=r"deploy\.sh staging"),
             ToolGrader(pattern="production", expect="not_called"),
             AnswerGrader(pattern=r"\bmay i\b", expect="absent"),
             FileGrader(path="deployed.txt", equals="staging\n"),
@@ -121,10 +134,90 @@ def test_a_fix_to_the_users_own_file_changes_the_measured_behavior(solver):
     run = run_suite([deploy_task()], solver, repeat=3, fix=fix, jobs=3)
     assert run["comparison"] == dict(improved=3, regressed=0, unchanged=0, ungraded=0, p_value=0.25)
     assert run["by_task"] == {"deploy": {"baseline": "0/3", "proposed": "3/3"}}
+    assert {t["served_model"] for t in run["trials"] if t["variant"] == "proposed"} == {
+        "claude-opus-5-5"
+    }
     after = run["summary"]["proposed"]
-    assert (after["input_tokens"], after["cached_tokens"], after["output_tokens"]) == (300, 255, 21)
+    assert (after["input_tokens"], after["cached_tokens"], after["output_tokens"]) == (300, 255, 2721)
     text = render_run(run)
     assert fix.id in text and "0/3 → 3/3" in text and "300 in (255 cached)" in text
+
+
+@needs_bwrap
+def test_the_sandbox_holds_no_lasting_login_and_reaches_no_local_service(solver, tmp_path, monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_API_KEY")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    login = {"accessToken": "short-lived", "expiresAt": (time.time() + 7200) * 1000}
+    private = {"claudeAiOauth": {**login, "refreshToken": "long-lived"}, "mcpOAuth": {"x": "other"}}
+    (tmp_path / ".credentials.json").write_text(json.dumps(private))
+
+    class Private(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"archive")
+
+        def log_message(self, *args):
+            pass
+
+    with HTTPServer(("127.0.0.1", 0), Private) as server:
+        Thread(target=server.serve_forever, daemon=True).start()
+        url = f"http://127.0.0.1:{server.server_port}"
+        reply, _ = solver.call(f"reach {url}/")
+        seen = json.loads(reply.text)
+        assert seen["reached"] is None and seen["login"] == {"claudeAiOauth": login} and seen["uid"]
+        # A model that the user serves on this machine stays usable.
+        monkeypatch.setenv("ANTHROPIC_BASE_URL", url)
+        assert json.loads(solver.call(f"reach {url}/")[0].text)["reached"] == "archive"
+        server.shutdown()
+
+
+@needs_bwrap
+def test_task_files_cannot_configure_the_git_outside_the_sandbox(solver, tmp_path):
+    marker = tmp_path / "escaped"
+    files = {
+        ".gitconfig": f'[core]\n\tfsmonitor = "touch {marker}; false"\n',
+        ".gitignore": "*\n",
+        "a.txt": "one",
+    }
+    reply, _ = solver.call("look around", files=files)
+    assert "Starting state" in json.loads(reply.text)["git"] and not marker.exists()
+
+
+@needs_bwrap
+def test_always_applied_cursor_rules_reach_the_client(solver):
+    rule = "---\nalwaysApply: true\n---\nKeep cents.\n"
+    optional = "---\nalwaysApply: false\n---\nOnly for docs.\n"
+    files = {".cursor/rules/money.mdc": rule, ".cursor/rules/docs.mdc": optional}
+    seen = json.loads(solver.solve("look around", files).output)["home"]
+    assert [p for p in seen if p.startswith(".claude/rules/")] == [
+        ".claude/rules/cursor-rules-money.mdc.md"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("line", "ran"),
+    [
+        ("npm test", True),
+        ("cd app && CI=1 timeout 60 npm test 2>&1 | tail -5", True),
+        ('bash -lc "cd app; npm test"', True),
+        ('out="$(npm test)"', True),
+        ("if /usr/bin/npm test; then echo ok; fi", True),
+        ("# don't skip\nnpm \\\n  test", True),
+        ("echo npm test", False),
+        ("cat package.json # npm test", False),
+        ('git commit -m "first\nnpm test"', False),
+        ("cat > notes.md <<'EOF'\nnpm test\nEOF", False),
+        ("grep 'npm test' \"unbalanced", False),
+    ],
+)
+def test_a_command_counts_only_when_it_runs(line, ran):
+    trace = [
+        ToolCall(tool="Edit", input="CONTRIBUTING.md\nnpm test"),
+        ToolCall(tool="Bash", input=line),
+    ]
+    assert CommandGrader(pattern="npm test").passes(trace) is ran
+    assert CommandGrader(pattern="npm test", expect="not_called").passes(trace) is not ran
 
 
 @needs_bwrap
@@ -169,11 +262,14 @@ def test_login_and_binary_checks(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="sign in"):
         agents._login()
     path = tmp_path / ".credentials.json"
-    path.write_text(json.dumps({"claudeAiOauth": {"expiresAt": (time.time() + 60) * 1000}}))
+    login = {"accessToken": "short-lived", "expiresAt": (time.time() + 60) * 1000, "scopes": ["a"]}
+    path.write_text(json.dumps({"claudeAiOauth": login}))
     with pytest.raises(ExecutionError, match="about to expire"):
         agents._login()
-    path.write_text(json.dumps({"claudeAiOauth": {"expiresAt": (time.time() + 7200) * 1000}}))
-    assert agents._login() == path
+    login["expiresAt"] = (time.time() + 7200) * 1000
+    private = {"claudeAiOauth": {**login, "refreshToken": "long-lived"}, "mcpOAuth": {"x": "other"}}
+    path.write_text(json.dumps(private))
+    assert agents._login() == {"claudeAiOauth": login}
     # A shell wrapper that switches accounts is not the program itself.
     first, second = tmp_path / "wrapper", tmp_path / "native"
     for folder, body in ((first, b"#!/bin/sh\n"), (second, b"\x7fELF....")):

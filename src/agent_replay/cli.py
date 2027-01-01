@@ -15,9 +15,9 @@ from .adapters import Chat, Imported, Script
 from .agents import ClaudeCode
 from .diagnose import PATIENCE, make_analyst, render, render_fix, saved_fix, suggest
 from .evals import (
+    CommandGrader,
     ContainsGrader,
     PythonGrader,
-    ToolGrader,
     extract_task,
     home_files,
     load_suite,
@@ -118,8 +118,8 @@ def find_fix(value: str) -> Fix:
 def extract(args):
     fields = snapshot(args.repo, args.rev, args.file) if args.file else {}
     fields["home"] = home_files(Path.home(), args.home)
-    checks = [ToolGrader(pattern=p) for p in args.require_call]
-    checks += [ToolGrader(pattern=p, expect="not_called") for p in args.forbid_call]
+    checks = [CommandGrader(pattern=p) for p in args.require_command]
+    checks += [CommandGrader(pattern=p, expect="not_called") for p in args.forbid_command]
     if args.expect:
         checks.append(ContainsGrader(needles=args.expect))
     for path in args.check:
@@ -289,18 +289,18 @@ def parser():
                 help="copy this instruction file from your home, such as .claude/CLAUDE.md",
             )
             p.add_argument(
-                "--require-call",
+                "--require-command",
                 action="append",
                 default=[],
                 metavar="REGEX",
-                help="the agent must make a matching tool call",
+                help="the agent must run a command that starts like this",
             )
             p.add_argument(
-                "--forbid-call",
+                "--forbid-command",
                 action="append",
                 default=[],
                 metavar="REGEX",
-                help="the agent must not make a matching tool call",
+                help="the agent must not run a command that starts like this",
             )
             p.add_argument(
                 "--file", action="append", default=[], help="include this committed text file"

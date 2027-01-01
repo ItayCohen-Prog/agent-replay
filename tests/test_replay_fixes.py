@@ -67,6 +67,20 @@ def test_apply_changes_only_the_matching_copy():
     assert personal[".agents/AGENTS.md"].endswith(f"{RULE}\n\n- When asked twice, stop.\n")
 
 
+def test_a_linked_file_is_changed_under_the_name_the_task_uses(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / "shared").mkdir()
+    (tmp_path / "shared/rules.md").write_text(RULE)
+    (tmp_path / ".claude").mkdir()
+    (tmp_path / ".claude/CLAUDE.md").symlink_to(tmp_path / "shared/rules.md")
+    added = fix(old="", new="- When asked twice, stop.", cause="missing", path="~/shared/rules.md")
+    _, home = apply_fix(added, {}, {".claude/CLAUDE.md": RULE})
+    assert home[".claude/CLAUDE.md"].endswith("- When asked twice, stop.\n")
+    # Inside a repository only the text can show that AGENTS.md links to CLAUDE.md.
+    files, _ = apply_fix(fix(), {"CLAUDE.md": RULE, "README.md": RULE}, {})
+    assert RULE not in files["CLAUDE.md"] and files["README.md"] == RULE
+
+
 def test_apply_refuses_missing_or_ambiguous_text():
     with pytest.raises(ValueError, match="does not include"):
         apply_fix(fix(), {"README.md": RULE}, {})
