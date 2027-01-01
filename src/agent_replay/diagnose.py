@@ -21,7 +21,7 @@ from pydantic import ValidationError
 
 from .adapters import Chat
 from .agents import ClaudeCode
-from .fixes import Edit, Evidence, Fix, problems, render_diff
+from .fixes import Edit, Evidence, Fix, problems, render_diff, short_path
 from .history import ledger, save_fixes
 from .incidents import Cluster, Rule, Triage, terms, triage
 from .index import Index, mask
@@ -257,16 +257,11 @@ def _batch_prompt(batch: list[Lead]) -> tuple[str, dict[str, tuple[Rule, Path]]]
                 names[rule.key] = f"R{len(names) + 1}"
                 table[names[rule.key]] = (rule, path)
     rules = [
-        f"{name} ({_short(path)}{', section ' + rule.heading if rule.heading else ''}): {mask(rule.text)[:1600]}"
+        f"{name} ({short_path(path)}{', section ' + rule.heading if rule.heading else ''}): {mask(rule.text)[:1600]}"
         for name, (rule, path) in table.items()
     ]
     cases = [lead.packet(f"C{i}", names) for i, lead in enumerate(batch, 1)]
     return "# Rules\n" + "\n".join(rules) + "\n\n# Cases\n" + "\n".join(cases), table
-
-
-def _short(path: Path) -> str:
-    home = str(Path.home())
-    return "~" + str(path)[len(home) :] if str(path).startswith(home + "/") else str(path)
 
 
 def _tokens(text: str) -> int:
@@ -323,7 +318,7 @@ def _fix(finding: dict, lead: Lead, table: dict) -> Fix | str:
             guard=str(finding.get("guard") or "")[:1000],
             edits=[
                 Edit(
-                    path=_short(path),
+                    path=short_path(path),
                     old="" if cause == "missing" else str(finding.get("old") or ""),
                     new=str(finding.get("new") or ""),
                 )

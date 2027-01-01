@@ -2,7 +2,7 @@
 
 Session Viewer keeps a permanent copy of every AI agent conversation on your machine and lets you read, search and explore all of them in one place. It covers Claude Code, Codex, Cursor, T3 Code, Gemini CLI, Grok CLI, VS Code Copilot, OpenCode, Hermes and a few others.
 
-[Agent Replay](#agent-replay) turns those sessions into regression tests. [Run the offline example](#try-it-without-an-archive-or-api-key) or [connect an agent](plugins/README.md).
+[Agent Replay](#agent-replay) finds the instructions that make your agents misbehave and proves the fix. [Run the offline example](#try-it-without-an-archive-or-api-key) or [connect an agent](plugins/README.md).
 
 Agent tools delete or rewrite their transcripts over time. Claude Code, for example, removes them after about 30 days. Every night a collector copies what is new into an archive. It never touches the originals. A local web UI then gives you:
 
@@ -10,7 +10,7 @@ Agent tools delete or rewrite their transcripts over time. Claude Code, for exam
 - **Browse.** A file-tree reader, grouped by project, source or model. Each transcript tells apart your prompts, model thinking, final answers, tool calls and messages one agent sent another.
 - **Messages.** One time-ordered feed of every message, filterable by kind, provider and model.
 - **Search.** Exact text matches next to results related by meaning.
-- **Replay.** Failure signals, evidence from specific turns and the results of scored evals.
+- **Replay.** Failure signals, the instructions that caused them, and proof that a fix works.
 
 Everything is indexed locally. Embeddings come from a small local model on your GPU by default.
 
@@ -220,9 +220,15 @@ openai_model = "gpt-6-luna"
 
 ## Agent Replay
 
-A red test in a transcript might be the start of a successful fix. Replay separates **what happened in a session** from **whether an agent passes a repeatable check**. It ranks signals by affected sessions, links each example to the original turn and lets you turn that prompt into a task. Score an offline program, an imported answer or an explicitly configured model endpoint. Compare proposed instructions in paired trials.
+Agents often fail because they follow your instructions. A rule like "ask before every merge" also stops the merge you just asked for. Agent Replay finds those cases in your own sessions, proposes an edit to the exact words that caused them, and replays the situation with and without the edit to show whether it helped.
 
-![Agent Replay showing failed tests, a proposed rule and three synthetic examples](docs/agent-replay.png)
+1. **Find.** Every session is sorted on your machine, for free. Only a few masked excerpts go to a model, and only if you turn that on.
+2. **Fix.** Each fix changes the text that caused the behavior and links to the turns that show it. Advice like "be more careful" is rejected.
+3. **Prove.** The same tasks run in a sandboxed Claude Code before and after the edit. Guard tasks check that the protection you wanted still works.
+
+![Fixes tab with the root cause, the edit, its evidence and the replay result](docs/agent-replay.png)
+
+RESULTS_PLACEHOLDER
 
 ### Try it without an archive or API key
 
@@ -243,18 +249,19 @@ agent-replay runs
 
 ### Investigate your own archive
 
-Open **Replay** in the web UI. Select a category to inspect evidence and a proposed rule. Follow a message number back to the reader or choose **Create eval** to edit a prompt locally and download JSON. After adding checks, run the task from the CLI. The **Eval runs** tab shows results, costs, latency and paired changes.
+Open **Replay** in the web UI. **Signals** shows what went wrong and links each message to the reader. **Fixes** shows proposed edits with their replay results. **Eval runs** shows scores, tokens, cost and latency.
 
 ```bash
-agent-replay report --recent 500
-agent-replay report --source codex --category test_failure --json
-agent-replay suggest --target codex --minimum 2 --repo .
-agent-replay extract "$SESSION_ID" --seq "$PROMPT_SEQ" -o "$HOME/replay-task.json"
+agent-replay report                       # failure signals for the models you use now
+agent-replay suggest                      # local sort and a token estimate, sends nothing
+agent-replay suggest --analyst claude     # propose fixes with your Claude Code login
+agent-replay extract "$SESSION_ID" --seq "$PROMPT_SEQ" -o "$HOME/evals/case.json"
+agent-replay run "$HOME/evals" --claude claude-opus-5-5 --fix "$FIX_ID" --repeat 5
 ```
 
-Use the session ID and the number after `extract --seq` in the text report, or `prompt_seq` in JSON. A correction points back to the earlier user request. Extraction without a check creates a draft. Review for private information before sharing or sending anything. Analysis reads the index locally. Agent Replay never edits your repository or collector data. A connected MCP host may forward tool results to its provider.
+Use the session ID and the number after `extract --seq` in the text report, or `prompt_seq` in JSON. A correction points back to the earlier user request. Extraction without a check creates a draft. Review for private information before sharing or sending anything. `--usage-limit 10` keeps a `suggest` run within 10% of your weekly plan. Agent Replay never edits your repository or collector data. A connected MCP host may forward tool results to its provider.
 
-[Task format, adapters and example comparisons](docs/REPLAY.md) · [Claude Code, Codex and T3 Code setup](plugins/README.md) · [Design decisions and research](docs/DECISIONS.md)
+[Task format, adapters and example comparisons](docs/REPLAY.md) · [Claude Code, Codex and T3 Code setup](plugins/README.md) · [Design decisions and research](docs/DECISIONS.md) · [How it was built](docs/BUILD_STORY.md)
 
 ## Development
 

@@ -17,7 +17,7 @@ from agent_replay.runner import run_suite
 from session_viewer.config import Config
 from session_viewer.server import create_app
 
-RULES = {"AGENTS.md": "- Ask before every test run.\n"}
+RULES = {"shop/AGENTS.md": "- Ask before every test run.\n"}
 
 
 class FollowsRules:
@@ -25,7 +25,7 @@ class FollowsRules:
     fingerprint = "scripted"
 
     def solve(self, prompt, files, **kwargs):
-        said = "ok" if "unless" in files["AGENTS.md"] else "May I?"
+        said = "ok" if "unless" in files["shop/AGENTS.md"] else "May I?"
         return Submission(output=said, input_tokens=1200, cached_tokens=900, output_tokens=34)
 
 
@@ -91,8 +91,7 @@ def test_browser(tmp_path, monkeypatch):
     candidate = tmp_path / "example.json"
     candidate.write_text('{"output":"ok","latency_ms":750,"cost_usd":0.002}')
     record(run_suite(load_suite(task), Imported(candidate)))
-    rules = tmp_path / "AGENTS.md"
-    rules.write_text("- Ask before every test run.\n")
+    ask, pick = "Ask before every test run.", "Compare five sources before any answer."
     fix = Fix(
         title="Run requested tests without asking",
         cause="instruction",
@@ -101,18 +100,38 @@ def test_browser(tmp_path, monkeypatch):
         guard="Other test runs still need a question.",
         edits=[
             Edit(
-                path=str(rules),
-                old="Ask before every test run.",
+                path="~/shop/AGENTS.md",
+                old=ask,
                 new="Ask before a test run, unless the user already asked for one.",
             )
         ],
-        incidents=2,
-        sessions=2,
+        incidents=6,
+        sessions=4,
         evidence=[Evidence(session_id="codex:fixture-tests", seq=2)],
     )
-    untested = fix.model_copy(update={"title": "Not replayed", "edits": [Edit(path="x.md", new="y")]})
+    untested = fix.model_copy(
+        update={
+            "title": "Research outside facts, not page layout",
+            "root_cause": '"Any answer" also covers choices that no source can settle.',
+            "expected": "The agent picks a layout without a web search.",
+            "guard": "Library and price comparisons still need sources.",
+            "edits": [
+                Edit(
+                    path="~/shop/AGENTS.md",
+                    old=pick,
+                    new="Compare five sources before an answer that depends on prices or versions.",
+                )
+            ],
+            "incidents": 3,
+            "sessions": 3,
+        }
+    )
     save_fixes([{**f.model_dump(), "id": f.id} for f in (fix, untested)])
-    record(run_suite([load_task(task).model_copy(update={"files": RULES})], FollowsRules(), fix=fix))
+    record(
+        run_suite(
+            [load_task(task).model_copy(update={"files": RULES})], FollowsRules(), fix=fix, repeat=5
+        )
+    )
     config = uvicorn.Config(create_app(cfg), log_level="error", ws="none")
     server = uvicorn.Server(config)
     with socket.socket() as listener:

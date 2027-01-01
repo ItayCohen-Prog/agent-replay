@@ -120,6 +120,11 @@ def apply_fix(
     return trees["files"], trees["home"]
 
 
+def short_path(path: Path) -> str:
+    home = str(Path.home())
+    return "~" + str(path)[len(home) :] if str(path).startswith(home + "/") else str(path)
+
+
 def render_diff(fix: Fix) -> str:
     """Show the edit against the current file, or by itself when the file is not on this machine."""
     lines = []
@@ -130,10 +135,8 @@ def render_diff(fix: Fix) -> str:
             after = replace_once(before, edit)
         except (OSError, ValueError):
             before, after = (text + "\n" if text else "" for text in (edit.old, edit.new))
-        name = str(path).lstrip("/")
-        lines += unified_diff(
-            before.splitlines(True), after.splitlines(True), f"a/{name}", f"b/{name}", n=1
-        )
+        name = short_path(path)
+        lines += unified_diff(before.splitlines(True), after.splitlines(True), name, name, n=1)
     return "".join(line if line.endswith("\n") else line + "\n" for line in lines)
 
 
