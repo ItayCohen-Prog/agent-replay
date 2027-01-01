@@ -21,7 +21,8 @@ from pathlib import Path
 import orjson
 
 from ..archive import MirrorRoot
-from ..model import Msg, json_text, parse_ts, to_text
+from ..model import (Msg, json_text, parse_ts, to_text,
+                     tool_exit_code, tool_failure_status, tool_status_text)
 from .base import HostImport, ParseJob, Source, home
 
 SRC = "claude-code"
@@ -112,7 +113,7 @@ def resolve_pastes(display: str, pasted: dict, paste_dir: Path | None) -> str:
 class ClaudeSource(Source):
     name = SRC
     label = "Claude Code"
-    parser_version = 7
+    parser_version = 9
 
     def mirror_roots(self) -> list[MirrorRoot]:
         return self._roots(home(".claude"), SRC)
@@ -294,6 +295,7 @@ class ClaudeSource(Source):
                         text = block.get("text") or ""
                         if model == "<synthetic>" or d.get("isApiErrorMessage"):
                             job.message(sid, Msg("event", text, nid, author_kind="system",
+                                                 tool="error" if d.get("isApiErrorMessage") else None,
                                                  **{**base, "global_key": gk}))
                         elif text.strip():
                             job.message(sid, Msg("output", text, nid, author_kind="model", author=model,
@@ -402,16 +404,30 @@ class ClaudeSource(Source):
                 if not isinstance(b, dict) or b.get("type") != "tool_result":
                     continue
                 tid = b.get("tool_use_id") or f"{uuid}:{i}"
+                # Claude's content is display data, including literal stdout from
+                # a successful read. Outcome metadata lives on the result block.
                 text = to_text(b.get("content"))
+                for channel in ("stdout", "stderr"):
+                    extra = to_text(tur.get(channel))
+                    if extra and extra not in text:
+                        text = "\n".join(filter(None, (text, extra)))
                 common = {**base, "global_key": f"claude:res:{tid}"}
                 call = agent_calls.get(tid)
-                if call == "cli":
+                child = None
+                if call == "agent" and tur.get("agentId"):
+                    child = f"claude:{self._native(sid)}:{tur['agentId']}"
+                status = tool_failure_status(b, tur)
+                code = tool_exit_code(tur, b)
+                if code:
+                    text = f"[exit {code}]\n{text}".rstrip()
+                if code or tool_status_text("", status):
+                    tool = {"cli": "Bash", "agent": "Agent"}.get(call, "error")
+                    job.message(sid, Msg("tool_result", tool_status_text(text, status), f"res:{tid}",
+                                         author_kind="tool", tool=tool, link_session=child, **common))
+                elif call == "cli":
                     job.message(sid, Msg("agent", text, f"res:{tid}", author_kind="program",
                                          author="cli agent", direction="reply", tool="Bash", **common))
                 elif call == "agent":
-                    child = None
-                    if tur.get("agentId"):
-                        child = f"claude:{self._native(sid)}:{tur['agentId']}"
                     if tur.get("isAsync") or tur.get("status") == "async_launched":
                         job.message(sid, Msg("tool_result", text, f"res:{tid}", author_kind="tool",
                                              tool="Agent", link_session=child, **common))
@@ -421,8 +437,7 @@ class ClaudeSource(Source):
                                              model=tur.get("resolvedModel"), direction="reply",
                                              link_session=child, tool="Agent", **common))
                 else:
-                    job.message(sid, Msg("tool_result", text, f"res:{tid}", author_kind="tool",
-                                         tool="error" if b.get("is_error") else None, **common))
+                    job.message(sid, Msg("tool_result", text, f"res:{tid}", author_kind="tool", **common))
             return
 
         text = to_text(content)
@@ -462,7 +477,7 @@ class ClaudeSource(Source):
             job.message(sid, Msg("tool_result", text, uuid, author_kind="tool", tool="shell", **base))
             return
         if stripped.startswith("[Request interrupted"):
-            job.message(sid, Msg("event", text, uuid, author_kind="human", author="human", **base))
+            job.message(sid, Msg("event", text, uuid, author_kind="human", author="human", tool="run_status", **base))
             return
         if is_sub:
             # Nobody types into a sub-agent: later prompts come from the parent agent.

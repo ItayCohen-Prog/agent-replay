@@ -16,7 +16,8 @@ import re
 import orjson
 
 from ..archive import MirrorRoot
-from ..model import Msg, json_text, parse_ts, to_text
+from ..model import (Msg, diagnostic_channels, json_text, parse_ts, to_text,
+                     tool_exit_code, tool_failure_status, tool_result_envelope, tool_status_text)
 from .base import HostImport, ParseJob, Source, home
 
 SRC = "gemini"
@@ -34,7 +35,7 @@ def _include(rel: str) -> bool:
 class GeminiSource(Source):
     name = SRC
     label = "Gemini CLI"
-    parser_version = 1
+    parser_version = 8
     incremental = False  # the CLI rewrites the whole file
 
     def mirror_roots(self) -> list[MirrorRoot]:
@@ -101,7 +102,7 @@ class GeminiSource(Source):
             if t in NOTICE_TYPES:
                 text = to_text(msg.get("content"))
                 if text.strip():
-                    job.message(sid, Msg("event", text.strip(), mid, **base))
+                    job.message(sid, Msg("event", text.strip(), mid, tool=t if t == "error" else None, **base))
                 continue
             if t != "gemini":
                 continue
@@ -125,21 +126,41 @@ class GeminiSource(Source):
         name = tc.get("name") or "tool"
         args = tc.get("args") or {}
         out_parts = []
+        display = tc.get("resultDisplay")
+        status = tool_failure_status(tc, display)
+        code = tool_exit_code(tc, display)
         for r in tc.get("result") or []:
             resp = ((r or {}).get("functionResponse") or {}).get("response") if isinstance(r, dict) else None
+            resp = tool_result_envelope(resp)
             if isinstance(resp, dict):
-                out_parts.append(to_text(resp.get("output") if "output" in resp else resp.get("error") or resp))
-        output = "\n".join(p for p in out_parts if p) or to_text(tc.get("resultDisplay"))
+                result = resp.get("output")
+                code = code or tool_exit_code(resp, result)
+                status = status or tool_failure_status(resp, result)
+                out_parts.append(diagnostic_channels(resp) or to_text(resp))
+        # The display projection can carry stderr even when the function
+        # response contains stdout. Keep both without duplicating echoes.
+        output = "\n".join(p for p in out_parts if p)
+        # Structured displays also describe file edits and listings for the UI.
+        # Keep their diagnostic streams only, never whole files or metadata.
+        details = diagnostic_channels(display)
+        if details and details not in output:
+            if output and details.startswith(output + "\n"):
+                output = details
+            else:
+                output = "\n".join(filter(None, (output, details)))
         tbase = {**base, "ts": parse_ts(tc.get("timestamp")) or base["ts"]}
         if output.startswith("Subagent '"):
             # Gemini CLI sub-agents (cli_help, codebase_investigator, …) run as tools.
             job.message(sid, Msg("agent", args.get("question") or args.get("objective") or json_text(args), nid,
                                  direction="out", recipient=name, tool=name, **mk, **base))
-            job.message(sid, Msg("agent", output, f"{nid}:out", author_kind="model", author=name,
-                                 direction="reply", tool=name, **tbase))
-            return
-        job.message(sid, Msg("tool_call", json_text(args), nid, tool=name, **mk, **base))
+            if not code and not tool_status_text("", status):
+                job.message(sid, Msg("agent", output, f"{nid}:out", author_kind="model", author=name,
+                                     direction="reply", tool=name, **tbase))
+                return
+        else:
+            job.message(sid, Msg("tool_call", json_text(args), nid, tool=name, **mk, **base))
+        if code:
+            output = f"[exit {code}]\n{output}".rstrip()
+        output = tool_status_text(output, status)
         if output:
-            if tc.get("status") not in (None, "success"):
-                output = f"[{tc.get('status')}] {output}"
             job.message(sid, Msg("tool_result", output, f"{nid}:out", author_kind="tool", tool=name, **tbase))

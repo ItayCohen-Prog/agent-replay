@@ -16,7 +16,7 @@ from urllib.parse import unquote
 import orjson
 
 from ..archive import MirrorRoot
-from ..model import Msg, json_text, parse_ts, to_text
+from ..model import Msg, json_text, outcome_text, parse_ts, to_text
 from .base import HostImport, ParseJob, Source, home
 
 SRC = "grok-cli"
@@ -60,7 +60,7 @@ def _blocks(content) -> list[dict]:
 class GrokCliSource(Source):
     name = SRC
     label = "Grok CLI"
-    parser_version = 1
+    parser_version = 2
     incremental = False
 
     def mirror_roots(self) -> list[MirrorRoot]:
@@ -116,7 +116,7 @@ class GrokCliSource(Source):
                                          tool=fn.get("name") or tc.get("name"), **mk, **base))
             elif t in ("tool", "tool_result"):
                 text = to_text(d.get("content") if "content" in d else d.get("output"))
-                job.message(sid, Msg("tool_result", text, f"res:{d.get('tool_call_id') or nid}", author_kind="tool",
+                job.message(sid, Msg("tool_result", outcome_text(text, d), f"res:{d.get('tool_call_id') or nid}", author_kind="tool",
                                      tool=d.get("name"), **base))
 
     @staticmethod

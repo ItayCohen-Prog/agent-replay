@@ -2,12 +2,15 @@
 
 Session Viewer keeps a permanent copy of every AI agent conversation on your machine and lets you read, search and explore all of them in one place. It covers Claude Code, Codex, Cursor, T3 Code, Gemini CLI, Grok CLI, VS Code Copilot, OpenCode, Hermes and a few others.
 
+[Agent Replay](#agent-replay) finds the instructions that make your agents misbehave and proves the fix. [Run the offline example](#try-it-without-an-archive-or-api-key) or [connect an agent](plugins/README.md).
+
 Agent tools delete or rewrite their transcripts over time. Claude Code, for example, removes them after about 30 days. Every night a collector copies what is new into an archive. It never touches the originals. A local web UI then gives you:
 
 - **Map.** A zoomable semantic map of all your sessions. Zoomed out you see broad topics. Zoom in for sub-topics, then single sessions and their individual turns.
 - **Browse.** A file-tree reader, grouped by project, source or model. Each transcript tells apart your prompts, model thinking, final answers, tool calls and messages one agent sent another.
 - **Messages.** One time-ordered feed of every message, filterable by kind, provider and model.
 - **Search.** Exact text matches next to results related by meaning.
+- **Replay.** Failure signals, the instructions that caused them, and proof that a fix works.
 
 Everything is indexed locally. Embeddings come from a small local model on your GPU by default.
 
@@ -215,12 +218,69 @@ openai_model = "gpt-6-luna"
 
 `SESSION_VIEWER_OPENAI_KEY` or `OPENAI_API_KEY` in the environment take precedence over the key file.
 
+## Agent Replay
+
+Agents often fail because they follow your instructions. A rule like "ask before every merge" also stops the merge you just asked for. Agent Replay finds those cases in your own sessions, proposes an edit to the exact words that caused them, and replays the situation with and without the edit to show whether it helped.
+
+1. **Find.** Every session is sorted on your machine, for free. A model gets a few masked excerpts, and your masked instruction files when it proposes a new rule. Only if you turn that on.
+2. **Fix.** Each fix changes the text that caused the behavior and links to the turns that show it. Advice like "be more careful" is rejected.
+3. **Prove.** The same tasks run in a sandboxed Claude Code before and after the edit (Linux, with Bubblewrap and pasta). Guard tasks check that the protection you wanted still works.
+
+![Fixes tab with the root cause, the edit, its evidence and the replay result](docs/agent-replay.png)
+
+Measured on one developer's real setup, with six fixes exactly as the tool proposed them and Claude Opus 5.5:
+
+| | Before | After |
+| --- | --- | --- |
+| Nine cases that reproduced the bad behavior | 0 of 44 | 39 of 44 |
+| Eight guard cases that had to stay the same | 40 of 40 | 40 of 40 |
+| Tokens per trial, mostly cached | 343,000 | 315,000 |
+
+Finding those fixes took 59,693 tokens for 3,634 sessions. One fix showed no benefit and one was too narrow until it was edited. [Full results, method and limits](docs/BUILD_STORY.md#the-experiment).
+
+### Try it without an archive or API key
+
+From the checkout, install the CLI and pull the verifier image once. The commands below use Podman. With Docker, change the pull command and pass `--engine docker` to `run`.
+
+```bash
+uv sync --locked
+export PATH="$PWD/.venv/bin:$PATH"
+podman pull docker.io/library/python:3.13-slim-bookworm
+
+# The unchanged implementation fails the coupon test and exits 1.
+agent-replay run examples/replay/tasks --submission examples/replay/unchanged.json
+
+# The synthetic solver fixes it. A fresh verifier checks four cases.
+agent-replay run examples/replay/tasks --agent examples/replay/solver.py
+agent-replay runs
+```
+
+### Investigate your own archive
+
+Open **Replay** in the web UI. **Signals** shows what went wrong and links each message to the reader. **Fixes** shows proposed edits with their replay results. **Eval runs** shows scores, tokens, cost and latency.
+
+```bash
+agent-replay report                       # failure signals for the models you use now
+agent-replay suggest                      # local sort and a token estimate, sends nothing
+agent-replay suggest --analyst claude     # propose fixes with your Claude Code login
+
+# Turn a case into a task: the rule file the fix edits, the project files, and what must happen.
+agent-replay extract "$SESSION_ID" --seq "$PROMPT_SEQ" --home .claude/CLAUDE.md \
+  --repo "$REPO" --file package.json --file tests/cart.test.js \
+  --require-command "npm test" -o "$HOME/evals/case.json"
+agent-replay run "$HOME/evals" --claude claude-opus-5-5 --fix "$FIX_ID" --repeat 5
+```
+
+Use the session ID and the number after `extract --seq` in the text report, or `prompt_seq` in JSON. A correction points back to the earlier user request. Include the files the agent needs to do the work. For a rule in the repository, use `--file AGENTS.md` instead of `--home`. A task needs at least one check before it can run. Review for private information before sharing or sending anything. `--usage-limit 10` keeps a `suggest` run within 10% of your weekly plan. Agent Replay never edits your repository or collector data. A connected MCP host may forward tool results to its provider.
+
+[Task format, adapters and example comparisons](docs/REPLAY.md) · [Claude Code, Codex and T3 Code setup](plugins/README.md) · [Design decisions and research](docs/DECISIONS.md) · [How it was built](docs/BUILD_STORY.md)
+
 ## Development
 
 ```bash
-uv sync --group dev
-.venv/bin/python -m pytest -q
-cd web && npm install && npm run dev     # proxies /api to 127.0.0.1:8765
+uv sync --locked
+uv run pytest -q
+cd web && npm ci && npm run dev     # proxies /api to 127.0.0.1:8765
 ```
 
 | Path | Contents |
@@ -232,6 +292,9 @@ cd web && npm install && npm run dev     # proxies /api to 127.0.0.1:8765
 | `src/session_viewer/embedder.py`, `embed_service.py` | Local and OpenAI embeddings, the on-demand llama.cpp unit |
 | `src/session_viewer/mapper.py`, `labeler.py`, `titler.py`, `segmenter.py` | Layout, topics, topic names, session titles, sub-topics |
 | `src/session_viewer/server.py` | The HTTP API, documented in [docs/API.md](docs/API.md) |
+| `src/agent_replay/` | Failure mining, eval tasks, instruction fixes, isolated trials, reports, MCP server |
+| `plugins/` | Local integrations for Claude Code, Codex and T3 Code |
+| `docs/REPLAY.md` | Task contracts, sandbox policy, plugin tools and verification |
 | `web/` | The React UI (Vite, deck.gl) |
 | `deploy/` | Install script and systemd units |
 

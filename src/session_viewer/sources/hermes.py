@@ -23,7 +23,7 @@ from pathlib import Path
 import orjson
 
 from ..archive import MirrorRoot
-from ..model import Msg, json_text, to_text
+from ..model import Msg, json_text, outcome_text, to_text
 from .base import ExportContext, HostImport, ParseJob, Source, home
 
 SRC = "hermes"
@@ -112,10 +112,21 @@ def export_state_db(con: sqlite3.Connection, ctx: ExportContext, prefix: str, or
     return changed
 
 
+def _outcome(text: str) -> str:
+    """Hermes reports every tool result as a JSON object with its own error, success or exit_code."""
+    if not text.startswith("{"):
+        return text
+    try:
+        result = orjson.loads(text)
+    except orjson.JSONDecodeError:
+        return text
+    return outcome_text(text, result, {"isError": result.get("success") is False})
+
+
 class HermesSource(Source):
     name = SRC
     label = "Hermes Agent"
-    parser_version = 4
+    parser_version = 5
     incremental = False
 
     def mirror_roots(self) -> list[MirrorRoot]:
@@ -131,7 +142,7 @@ class HermesSource(Source):
         if ctx.get_cursor(SRC, "db_stamp") == stamp and not ctx.full:
             return []
         try:
-            con = sqlite3.connect(f"file:{STATE_DB}?mode=ro", uri=True, timeout=10)
+            con = sqlite3.connect(STATE_DB.resolve().as_uri() + "?mode=ro", uri=True, timeout=10)
             con.execute("PRAGMA query_only=ON")
             try:
                 changed = export_state_db(con, ctx, SRC, str(STATE_DB), "state")
@@ -270,7 +281,7 @@ class HermesSource(Source):
                                              model=model, tool=name, **base))
             elif role == "tool":
                 text = to_text(d.get("content"))
-                job.message(sid, Msg("tool_result", text, f"res:{d.get('tool_call_id') or nid}", author_kind="tool",
+                job.message(sid, Msg("tool_result", _outcome(text), f"res:{d.get('tool_call_id') or nid}", author_kind="tool",
                                      tool=d.get("tool_name"), **base))
 
     def finalize(self, indexer) -> None:

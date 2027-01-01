@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
 
 export interface Route {
-  /** First path segment: map | browse | messages | search | status */
+  /** First path segment: map | browse | messages | search | replay | status */
   view: string;
   /** Remaining decoded path segments. */
   rest: string[];
@@ -54,10 +54,11 @@ export function navigate(hash: string, replace = false) {
   }
 }
 
-export function sessionHref(id: string, opts: { m?: number | null; seq?: number | null } = {}): string {
+export function sessionHref(id: string, opts: { m?: number | null; seq?: number | null; reveal?: string } = {}): string {
   const sp = new URLSearchParams();
   if (opts.m != null) sp.set("m", String(opts.m));
   if (opts.seq != null) sp.set("seq", String(opts.seq));
+  if (opts.reveal) sp.set("reveal", opts.reveal);
   const q = sp.toString();
   return `#/browse/${encodeURIComponent(id)}${q ? `?${q}` : ""}`;
 }

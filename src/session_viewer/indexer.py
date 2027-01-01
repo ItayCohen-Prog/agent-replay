@@ -177,7 +177,16 @@ class Indexer:
                 self.conn.execute("UPDATE messages SET final=0 WHERE id=?", (prev,))
             self.conn.execute("UPDATE messages SET final=1 WHERE id=?", (new_id,))
             self._last_output[sid] = new_id
-        elif m.kind == "user" or (m.kind == "agent" and m.direction == "in"):
+        elif m.kind == "event" and m.tool in ("run_status", "run_interrupt_request", "run_interrupt_result"):
+            # The run may stop after an apparently complete progress update.
+            # Retract only this turn's candidate. A later answer can still
+            # become final if the agent recovers after the interruption.
+            prev = self._last_output.get(sid)
+            if prev:
+                self.conn.execute("UPDATE messages SET final=0 WHERE id=?", (prev,))
+            self._last_output[sid] = None
+        elif (m.kind == "user" or (m.kind == "agent" and m.direction == "in")
+              or (m.kind == "event" and m.tool == "missing_prompt")):
             self._last_output[sid] = None
 
     def add_link(self, src: str, dst: str, kind: str, message_uid: str | None, ts) -> None:
@@ -387,7 +396,8 @@ class Indexer:
                       s.model
                FROM messages m JOIN sessions s ON s.id = m.link_session
                WHERE m.kind = 'agent' AND m.direction IN ('in', 'reply') AND m.model IS NULL
-                 AND m.author_kind = 'model' AND s.model IS NOT NULL"""
+                 AND m.author_kind = 'model' AND s.model IS NOT NULL
+                 AND s.models NOT IN ('', '[]')  -- a mutable session default names no turn"""
         ).fetchall()
         updates = []
         for mid, direction, out_model, linked_model in rows:

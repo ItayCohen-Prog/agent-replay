@@ -7,6 +7,7 @@ const TABS = [
   { id: "browse", label: "Browse", href: "#/browse" },
   { id: "messages", label: "Messages", href: "#/messages" },
   { id: "search", label: "Search", href: "#/search" },
+  { id: "replay", label: "Replay", href: "#/replay" },
   { id: "status", label: "Status", href: "#/status" },
 ];
 

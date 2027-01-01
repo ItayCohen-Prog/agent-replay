@@ -14,7 +14,7 @@ from pathlib import Path
 
 import orjson
 
-from ..model import Msg, json_text, parse_ts, to_text
+from ..model import Msg, json_text, outcome_text, parse_ts, to_text
 from .base import ExportContext, HostImport, ParseJob, Source, home
 
 SRC = "opencode"
@@ -67,7 +67,7 @@ def _sig(db: Path) -> str:
 class OpenCodeSource(Source):
     name = SRC
     label = "OpenCode"
-    parser_version = 3
+    parser_version = 4
     incremental = False
 
     def watch_paths(self):
@@ -82,7 +82,7 @@ class OpenCodeSource(Source):
             if ctx.get_cursor(SRC, f"sig:{store}") == sig and not ctx.full:
                 continue
             try:
-                con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=10)
+                con = sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True, timeout=10)
                 try:
                     changed += _export_store(ctx, con, db, SRC, store, lambda k: k)
                 finally:
@@ -140,9 +140,30 @@ class OpenCodeSource(Source):
                     native_id=session["id"], opencode_store=store)
         if parent:
             job.link(parent, sid, "subagent")
-        for p in parts:
+        last = {p.get("message_id"): i for i, p in enumerate(parts)}
+        for i, p in enumerate(parts):
             m = messages.get(p.get("message_id")) or {}
             self._part(job, sid, p, (m.get("data") or {}))
+            if m and last[m["id"]] == i:
+                self._error(job, sid, m)
+        for m in messages.values():
+            if m["id"] not in last:
+                self._error(job, sid, m)
+
+    @staticmethod
+    def _error(job, sid, m) -> None:
+        """A provider error or an interruption is stored on the message, not in a part."""
+        data = m.get("data") or {}
+        error = data.get("error")
+        if not error:
+            return
+        name = error.get("name") if isinstance(error, dict) else None
+        detail = (error.get("data") or {}).get("message") if isinstance(error, dict) else error
+        aborted = name == "MessageAbortedError"
+        text = "Turn aborted" if aborted else f"API error: {detail or name}"
+        times = data.get("time") or {}
+        job.message(sid, Msg("event", text, f"{m['id']}:error", tool=None if aborted else "error", raw_ref=m["_ref"],
+                             ts=parse_ts(times.get("completed") or times.get("created") or m.get("time"))))
 
     @staticmethod
     def _part(job, sid, p, md) -> None:
@@ -176,19 +197,24 @@ class OpenCodeSource(Source):
             state = data.get("state") or {}
             inp = state.get("input") or {}
             out = state.get("output") if state.get("output") is not None else state.get("error")
+            outcome = {"status": state.get("status"), "exit_code": (state.get("metadata") or {}).get("exit")}
+            failure = outcome_text(to_text(out), outcome)
+            failed = failure != to_text(out)
             rbase = {**base, "ts": parse_ts((state.get("time") or {}).get("end")) or base["ts"]}
             if name in AGENT_TOOLS and isinstance(inp, dict):
                 field, rcpt = AGENT_TOOLS[name]
                 job.message(sid, Msg("agent", to_text(inp.get(field)) or json_text(inp), nid, direction="out",
                                      recipient=str(inp.get(rcpt) or "agent"), tool=name, **mk, **base))
-                if out:
+                if failed:
+                    job.message(sid, Msg("tool_result", failure, f"{nid}:out", author_kind="tool", tool=name, **rbase))
+                elif out:
                     # The sub-agent (an agent role) runs on the same recorded model as the session.
                     job.message(sid, Msg("agent", to_text(out), f"{nid}:out", author_kind="model",
                                          author=str(inp.get(rcpt) or "agent"), model=mk.get("model"),
                                          provider=mk.get("provider"), direction="reply", tool=name, **rbase))
                 return
             job.message(sid, Msg("tool_call", json_text(inp), nid, tool=name, **mk, **base))
-            if out is not None:
-                job.message(sid, Msg("tool_result", to_text(out), f"{nid}:out", author_kind="tool", tool=name, **rbase))
+            if out is not None or failed:
+                job.message(sid, Msg("tool_result", failure, f"{nid}:out", author_kind="tool", tool=name, **rbase))
         elif t == "file":
             job.message(sid, Msg("context", f"[file] {data.get('filename') or data.get('url') or ''}", nid, **base))

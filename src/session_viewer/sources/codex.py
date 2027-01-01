@@ -24,7 +24,8 @@ from pathlib import Path
 import orjson
 
 from ..archive import MirrorRoot
-from ..model import Msg, json_text, parse_ts, provider_for_model, to_text
+from ..model import (Msg, diagnostic_channels, json_text, parse_ts, provider_for_model, to_text,
+                     tool_exit_code, tool_failure_status, tool_result_envelope, tool_status_text)
 from .base import ExportContext, HostImport, ParseJob, Source, home
 
 SRC = "codex"
@@ -80,10 +81,25 @@ def strip_envelope(text: str) -> str:
     return body
 
 
+def _tool_output(item: dict) -> tuple[str, bool]:
+    """Read structured and JSON-encoded tool results, never arbitrary nested logs."""
+    out = tool_result_envelope(item.get("output"))
+    data = out if isinstance(out, dict) else {}
+    failed = any(r.get("isError") is True or r.get("is_error") is True for r in (item, data))
+    # Serialized protocol records stay intact for the transcript reader.
+    raw = item.get("output")
+    text = raw if isinstance(raw, str) else diagnostic_channels(out) or to_text(out)
+    if code := tool_exit_code(data, item):
+        text = f"[exit {code}]\n{text}".rstrip()
+    if not failed:
+        text = tool_status_text(text, tool_failure_status(data, item))
+    return text, failed
+
+
 class CodexSource(Source):
     name = SRC
     label = "Codex"
-    parser_version = 7
+    parser_version = 13
 
     def mirror_roots(self) -> list[MirrorRoot]:
         return self._roots(home(".codex"), SRC)
@@ -114,7 +130,7 @@ class CodexSource(Source):
         if ctx.get_cursor(SRC, "state_stamp") == stamp and not ctx.full:
             return []
         try:
-            con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)
+            con = sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)
             try:
                 out = _state_records(con)
             finally:
@@ -334,8 +350,12 @@ class CodexSource(Source):
                 if et == "thread_settings_applied":
                     ts_ = p.get("thread_settings") or {}
                     st["model"] = ts_.get("model") or st.get("model")
+                elif et in ("error", "stream_error"):
+                    text = to_text(p.get("message") or p.get("error") or et)
+                    job.message(sid, Msg("event", text, nid, tool="error", **base))
                 elif et == "turn_aborted":
-                    job.message(sid, Msg("event", f"Turn aborted ({p.get('reason', 'interrupted')})", nid, **base))
+                    job.message(sid, Msg("event", f"Turn aborted ({p.get('reason', 'interrupted')})", nid,
+                                         tool="run_status", model=st.get("model"), **base))
                 elif et in ("user_message",) and not st.get("has_response_items"):
                     # Old CLI versions: only events carry the prompt.
                     text = p.get("message") or ""
@@ -502,11 +522,9 @@ class CodexSource(Source):
             return
         if pt in ("custom_tool_call_output", "function_call_output", "local_shell_call_output", "tool_search_output"):
             call_id = p.get("call_id") or pid or nid
-            out = p.get("output")
-            if isinstance(out, dict):
-                out = out.get("content") or out.get("output") or json_text(out)
-            text = to_text(out)
-            job.message(sid, Msg("tool_result", text, f"res:{call_id}", author_kind="tool", **base))
+            text, failed = _tool_output(p)
+            job.message(sid, Msg("tool_result", text, f"res:{call_id}", author_kind="tool",
+                                 tool="error" if failed else None, **base))
             return
         if pt == "agent_message":
             raw = to_text(p.get("content"))

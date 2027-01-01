@@ -33,10 +33,14 @@ from urllib.parse import unquote, urlparse
 import orjson
 
 from ..archive import MirrorRoot
-from ..model import Msg, json_text, parse_ts, to_text
+from ..model import (Msg, diagnostic_channels, json_text, parse_ts, to_text,
+                     tool_exit_code, tool_failure_status, tool_result_envelope, tool_status_text)
 from .base import ExportContext, HostImport, ParseJob, Source, home
 
 SRC = "cursor"
+# Changing the parser alone cannot recover diagnostics omitted by an older
+# database export. Invalidate the database and record cursors together.
+EXPORT_VERSION = 2
 PROJECTS = home(".cursor", "projects")
 IDE_DB = home(".config", "Cursor", "User", "globalStorage", "state.vscdb")
 IDE_WORKSPACES = home(".config", "Cursor", "User", "workspaceStorage")
@@ -64,7 +68,7 @@ _MONTHS = {m: i for i, m in enumerate(("Jan", "Feb", "Mar", "Apr", "May", "Jun",
 
 # -- helpers shared by the four stores ---------------------------------------------------
 def _ro(path: Path) -> sqlite3.Connection:
-    con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=10)
+    con = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=10)
     con.execute("PRAGMA query_only=ON")
     return con
 
@@ -292,7 +296,7 @@ def store_meta(con: sqlite3.Connection) -> dict:
 class CursorSource(Source):
     name = SRC
     label = "Cursor"
-    parser_version = 3
+    parser_version = 16
 
     def is_incremental(self, rel: str) -> bool:
         # IDE composer files are append-only logs where a bubble's latest copy wins.
@@ -354,7 +358,7 @@ class CursorSource(Source):
         workspaces = workspaces or IDE_WORKSPACES
         if not db.exists():
             return []
-        sig = _sig(db, Path(f"{db}-wal"))
+        sig = _sig(db, Path(f"{db}-wal")) + f":v{EXPORT_VERSION}"
         if ctx.get_cursor(SRC, ckey("ide")) == sig and not ctx.full:
             return []
         changed = []
@@ -392,7 +396,7 @@ class CursorSource(Source):
                 stamp = con.execute(
                     "SELECT count(*), sum(length(value)) FROM cursorDiskKV WHERE key >= ? AND key < ?", (lo, hi)
                 ).fetchone()
-                h = hashlib.sha1(f"{raw}|{stamp}".encode()).hexdigest()
+                h = hashlib.sha1(f"{raw}|{stamp}".encode()).hexdigest() + f":v{EXPORT_VERSION}"
                 key = ckey(f"ide:{cid}")
                 try:
                     prev = orjson.loads(ctx.get_cursor(SRC, key) or "null")
@@ -470,7 +474,7 @@ class CursorSource(Source):
                 "SELECT count(*), sum(length(value)) FROM cursorDiskKV WHERE key >= ? AND key < ?", (lo, hi)
             ).fetchone()
             key = ckey(f"ide-orphan:{cid}")
-            h = hashlib.sha1(str(stamp).encode()).hexdigest()
+            h = hashlib.sha1(str(stamp).encode()).hexdigest() + f":v{EXPORT_VERSION}"
             if ctx.get_cursor(SRC, key) == h and not ctx.full:
                 continue
             bubbles = [b for (v,) in con.execute("SELECT value FROM cursorDiskKV WHERE key >= ? AND key < ?", (lo, hi))
@@ -492,7 +496,9 @@ class CursorSource(Source):
                     "isSubagent": parent is not None or cid.startswith("task-"), "orphan": True}
             out = [_dumps(head), *(_dumps(_compact_bubble(b)) for b in bubbles)]
             rel = f"{prefix}/ide/{safe}.jsonl"
-            ctx.archive.write_export(SRC, rel, f"{db}#{cid}", b"".join(out), append=False)
+            # As with regular composers, retain bubbles that have since
+            # disappeared from the native store.
+            ctx.archive.write_export(SRC, rel, f"{db}#{cid}", b"".join(out), append=not ctx.full)
             ctx.set_cursor(SRC, key, h)
             changed.append(rel)
         return changed
@@ -523,7 +529,7 @@ class CursorSource(Source):
         changed = []
         for index_db in sorted(projects.glob("*/sdk-agent-store/*/index.db")):
             key = ckey(f"sdkdb:{index_db.parent.parent.parent.name}/{index_db.parent.name}")
-            sig = _sig(index_db, Path(f"{index_db}-wal"))
+            sig = _sig(index_db, Path(f"{index_db}-wal")) + f":v{EXPORT_VERSION}"
             if ctx.get_cursor(SRC, key) == sig and not ctx.full:
                 continue
             try:
@@ -558,6 +564,11 @@ class CursorSource(Source):
         done = set(st.get("runs") or [])
         runs = [dict(r) for r in con.execute(
             "SELECT * FROM runs WHERE agent_id=? ORDER BY turn_number", (aid,))]
+        refreshed = None
+        if done and st.get("v") != EXPORT_VERSION:
+            existing = {r["run_id"]: r for r in runs if r["run_id"] in done}
+            refreshed = self._refresh_sdk_tools(ctx.archive.path(rel), con, existing)
+        st["v"] = EXPORT_VERSION
         new = [r for r in runs if r["run_id"] not in done and r["status"] in TERMINAL_RUNS]
         if ah != st.get("ah") or new:
             out.append(_dumps(head))
@@ -571,10 +582,48 @@ class CursorSource(Source):
                 done.add(run["run_id"])
             st["prompt_rowid"] = used
             st["runs"] = sorted(done)
-        if out:
+        if refreshed is not None:
+            # Replacement saves the previous version and forces reindexing
+            # even when the new file has the same byte count.
+            ctx.archive.write_export(SRC, rel, f"{index_db}#{aid}", refreshed + b"".join(out), append=False)
+        elif out:
             ctx.archive.write_export(SRC, rel, f"{index_db}#{aid}", b"".join(out), append=not fresh)
         ctx.set_cursor(SRC, key, orjson.dumps(st).decode())
-        return rel if out else None
+        return rel if out or refreshed is not None else None
+
+    @classmethod
+    def _refresh_sdk_tools(cls, path, con, runs):
+        """Enrich matching calls in place in the log's order, never re-pair prompts.
+
+        Cursor can prune old event streams independently of the prompt store.
+        Preserve every archived line without a matching call and only keep one
+        run's fresh records in memory at a time.
+        """
+        if not runs:
+            return None
+        current = None
+        tools = {}
+        changed = False
+        output = bytearray()
+        with path.open("rb") as archive:
+            for line in archive:
+                old = _j(line)
+                if isinstance(old, dict) and old.get("rec") == "item" and old.get("type") == "tool":
+                    rid = old.get("run_id")
+                    if rid in runs and rid != current:
+                        current = rid
+                        records = cls._sdk_run_records(con, runs[rid], None)
+                        tools = {(r["seq"], r["call_id"]): r for r in map(orjson.loads, records)
+                                 if r.get("type") == "tool"}
+                    if rid in runs and (new := tools.get((old.get("seq"), old.get("call_id")))):
+                        updated = {**old, **_tool_fields(new)}
+                        if new.get("result") is not None:
+                            updated["result"] = _merge_result(old.get("result"), new["result"])
+                        if updated != old:
+                            line = _dumps(updated)
+                            changed = True
+                output.extend(line)
+        return bytes(output) if changed else None
 
     @staticmethod
     def _sdk_prompts(index_db: Path, aid: str, opener=_ro_ctx) -> list[tuple[int, float | None, str]]:
@@ -639,11 +688,13 @@ class CursorSource(Source):
                     blk = tools[cid] = {"type": "tool", "seq": seq, "ts": created, "call_id": cid}
                     blocks.append(blk)
                 blk["name"] = m.get("name") or blk.get("name")
-                blk["status"] = m.get("status")
+                # The SDK can publish status, stderr and output as separate
+                # updates to one call. An absent field is not a reset.
+                blk.update(_tool_fields(m))
                 if m.get("args"):
                     blk["args"] = m["args"]
-                if "result" in m:
-                    blk["result"] = m["result"]
+                if m.get("result") is not None:
+                    blk["result"] = _merge_result(blk.get("result"), m["result"])
                     blk["done_ts"] = created
             elif t == "status":
                 cur = None
@@ -774,9 +825,12 @@ class CursorSource(Source):
         for offset, length, d in job.json_lines():
             base = {"raw_ref": job.ref(offset, length)}
             if d.get("type") == "turn_ended":
-                if d.get("status") not in (None, "success"):
-                    job.message(sid, Msg("event", f"Turn ended ({d.get('status')}): {d.get('error') or ''}".strip(),
-                                         f"{offset}", **base))
+                status = str(d.get("status") or "").lower()
+                if status not in ("", "success") or d.get("error"):
+                    stopped = status in {"failed", "error", "cancelled", "canceled", "interrupted",
+                                         "aborted", "declined", "expired", "timed_out"} or d.get("error")
+                    job.message(sid, Msg("event", f"Turn ended ({status}): {d.get('error') or ''}".strip(),
+                                         f"{offset}", tool="run_status" if stopped else None, **base))
                 continue
             role = d.get("role")
             content = (d.get("message") or {}).get("content")
@@ -855,7 +909,6 @@ class CursorSource(Source):
                 cid = d["id"]
                 sid = f"cursor-ide:{cid}"
                 mc = d.get("modelConfig") or {}
-                model = mc.get("modelName")
                 parent = f"cursor-ide:{d['parent']}" if d.get("parent") else None
                 sub = bool(parent or d.get("isSubagent"))
                 fork = f"cursor-ide:{d['forked_from']}" if d.get("forked_from") and not sub else None
@@ -867,7 +920,7 @@ class CursorSource(Source):
                     parent_id=parent or fork, root_id=parent or fork or sid,
                     started_at=parse_ts(d.get("createdAt")), updated_at=parse_ts(d.get("lastUpdatedAt")),
                     mode=d.get("unifiedMode"), status=d.get("status"), subtitle=d.get("subtitle"),
-                    model_config=mc or None, subagent_type=d.get("subagentTypeName"), native_id=cid,
+                    model=mc.get("modelName"), model_config=mc or None, subagent_type=d.get("subagentTypeName"), native_id=cid,
                 )
                 if parent:
                     job.link(parent, sid, "subagent")
@@ -879,8 +932,10 @@ class CursorSource(Source):
             bid = d.get("bubbleId") or f"o{offset}"
             ts = parse_ts(d.get("createdAt"))
             b = {**base, "ts": ts, "inherited": bool(d.get("copied_from"))}
-            if d.get("model"):
-                model = d["model"]
+            # A composer default is mutable. Only the bubbles within a
+            # turn can identify its model, including the user's selection.
+            if d.get("type") == 1 or d.get("model"):
+                model = d.get("model")
             if d.get("type") == 1:
                 text = d.get("text") or d.get("richText") or ""
                 emit_prompt(job, sid, bid, text, b, ts=ts, plain=True)
@@ -892,22 +947,23 @@ class CursorSource(Source):
             if tf:
                 name = tf.get("name") or "tool"
                 args = _j(tf.get("params")) or _j(tf.get("rawArgs")) or {}
-                if name in TASK_TOOLS and isinstance(args, dict):
+                text, failed = _tool_outcome(tf)
+                delegated = name in TASK_TOOLS and isinstance(args, dict)
+                if delegated:
                     job.message(sid, Msg("agent", task_text(args), bid, direction="out",
                                          recipient=args.get("subagent_type") or "sub-agent", tool=name, **mk, **b))
+                else:
+                    job.message(sid, Msg("tool_call", json_text(args), bid, tool=name, **mk, **b))
+                if delegated and not failed:
                     if tf.get("result") is not None:
-                        job.message(sid, Msg("agent", _result_text(tf.get("result")), f"{bid}:out",
-                                             author_kind="model", author="sub-agent", direction="reply",
-                                             tool=name, **b))
-                    continue
-                job.message(sid, Msg("tool_call", json_text(args), bid, tool=name, **mk, **b))
-                if tf.get("result") is not None or tf.get("error"):
-                    text = _result_text(tf.get("result")) if tf.get("result") is not None else ""
-                    if tf.get("error"):
-                        text = (f"[error] {json_text(tf['error'])}\n" + text).strip()
+                        job.message(sid, Msg("agent", text, f"{bid}:out", author_kind="model",
+                                             author="sub-agent", direction="reply", tool=name, **b))
+                elif tf.get("result") is not None or text:
                     job.message(sid, Msg("tool_result", text, f"{bid}:out", author_kind="tool", tool=name, **b))
             if (d.get("text") or "").strip():
-                job.message(sid, Msg("output", d["text"], bid, **mk, **b))
+                # A bubble may also own the call ID. Give the answer a
+                # distinct stable identity so indexing cannot deduplicate it.
+                job.message(sid, Msg("output", d["text"], f"{bid}:text" if tf else bid, **mk, **b))
 
     # -- SDK ------------------------------------------------------------------------------
     def _parse_sdk(self, job: ParseJob) -> None:
@@ -934,11 +990,12 @@ class CursorSource(Source):
                 continue
             if rec == "run":
                 st["model"] = d.get("model")
+                st["stopped"] = bool(d.get("error_code") or d.get("status") in TERMINAL_RUNS and d["status"] != "FINISHED")
                 ts = parse_ts(d.get("started_at") or d.get("created_at"))
                 job.session(sid, SRC, updated_at=parse_ts(d.get("finished_at")))
-                if d.get("prompt"):
-                    emit_prompt(job, sid, f"{d['run_id']}:prompt", d["prompt"], base, ts=ts,
-                                delegated=st.get("delegated") and d.get("turn_number") == 1)
+                query = emit_prompt(job, sid, f"{d['run_id']}:prompt", d.get("prompt") or "", base, ts=ts,
+                                    delegated=st.get("delegated") and d.get("turn_number") == 1)
+                st["promptless"] = not query
                 continue
             if rec != "item":
                 continue
@@ -947,13 +1004,27 @@ class CursorSource(Source):
             b = {**base, "ts": parse_ts(d.get("ts"))}
             mk = dict(author_kind="model", author=model, model=model)
             t = d.get("type")
+            boundary = st.pop("promptless", False)
+            if boundary and t != "status":
+                job.message(sid, Msg("event", "Run started without a recorded request",
+                                     f"{d['run_id']}:boundary", tool="missing_prompt", **b))
             if t == "thinking":
                 job.message(sid, Msg("thinking", d.get("text") or "", nid, **mk, **b))
             elif t == "text":
-                job.message(sid, Msg("output", d.get("text") or "", nid, **mk, **b))
+                job.message(sid, Msg("output", d.get("text") or "", nid,
+                                     final=False if st.get("stopped") else None, **mk, **b))
             elif t == "status":
-                text = f"Run {(d.get('status') or 'ended').lower()}" + (f": {d['error']}" if d.get("error") else "")
-                job.message(sid, Msg("event", text, nid, **b))
+                status = (d.get("status") or "ended").lower()
+                stopped = st.get("stopped") or d.get("error")
+                # FINISHED describes the lifecycle, not whether the request
+                # succeeded. Keep a failure visible even on a boundary event.
+                if stopped and status in ("finished", "ended"):
+                    status = f"error ({status})"
+                text = f"Run {status}" + (f": {d['error']}" if d.get("error") else "")
+                # When a run contains just its status, that existing event is
+                # the boundary. Avoid adding a second entry in the reader.
+                tool = "missing_prompt" if boundary else ("run_status" if stopped else None)
+                job.message(sid, Msg("event", text, nid, tool=tool, model=model, **b))
             elif t == "tool":
                 self._sdk_tool(job, sid, nid, d, mk, b)
 
@@ -962,11 +1033,15 @@ class CursorSource(Source):
         name = d.get("name") or "tool"
         args = d.get("args") or {}
         res = d.get("result")
+        text, failed = _tool_outcome(d)
         rb = {**b, "ts": parse_ts(d.get("done_ts")) or b["ts"]}
         if name in TASK_TOOLS and isinstance(args, dict):
             job.message(sid, Msg("agent", task_text(args), nid, direction="out",
                                  recipient=args.get("subagent_type") or "sub-agent", tool="task", **mk, **b))
-            if res is not None:
+            if failed:
+                job.message(sid, Msg("tool_result", text,
+                                     f"{nid}:out", author_kind="tool", tool="task", **rb))
+            elif res is not None:
                 job.message(sid, Msg("agent", _task_result(res), f"{nid}:out", author_kind="model",
                                      author="sub-agent", direction="reply", tool="task", **rb))
             return
@@ -978,13 +1053,13 @@ class CursorSource(Source):
             if short in DELEGATION_TOOLS and isinstance(inner, dict):
                 body, target = delegation_text(short, inner)
                 job.message(sid, Msg("agent", body, nid, direction="out", recipient=target, tool=short, **mk, **b))
-                if res is not None:
-                    job.message(sid, Msg("tool_result", _result_text(res), f"{nid}:out", author_kind="tool",
+                if res is not None or text:
+                    job.message(sid, Msg("tool_result", text, f"{nid}:out", author_kind="tool",
                                          tool=short, **rb))
                 return
         job.message(sid, Msg("tool_call", json_text(args), nid, tool=tool, **mk, **b))
-        if res is not None:
-            job.message(sid, Msg("tool_result", _result_text(res), f"{nid}:out", author_kind="tool", tool=tool, **rb))
+        if res is not None or text:
+            job.message(sid, Msg("tool_result", text, f"{nid}:out", author_kind="tool", tool=tool, **rb))
 
     # -- CLI ------------------------------------------------------------------------------
     def _parse_cli(self, job: ParseJob) -> None:
@@ -1052,8 +1127,8 @@ class CursorSource(Source):
                             job.message(sid, Msg("tool_call", json_text(args), nid, tool=name, **mk, **base))
                 elif role == "tool" and pt == "tool-result":
                     name = part.get("toolName") or "tool"
-                    text = _result_text(part.get("result"))
-                    if calls.get(part.get("toolCallId")) == "task":
+                    text, failed = _tool_outcome(part)
+                    if calls.get(part.get("toolCallId")) == "task" and not failed:
                         job.message(sid, Msg("agent", text, nid, author_kind="model", author="sub-agent",
                                              direction="reply", tool=name, **base))
                     else:
@@ -1175,12 +1250,30 @@ class CursorSource(Source):
 
 
 # -- record shaping ---------------------------------------------------------------------------
+def _merge_result(old, new):
+    if not isinstance(old, dict) or not isinstance(new, dict):
+        return new
+    merged = {**old, **new}
+    if isinstance(old.get("value"), dict) and isinstance(new.get("value"), dict):
+        merged["value"] = {**old["value"], **new["value"]}
+    return merged
+
+
+def _tool_fields(data: dict) -> dict:
+    fields = ("status", "error", "isError", "is_error", "exitCode", "exit_code", "stdout", "stderr")
+    out = {k: data[k] for k in fields if data.get(k) not in (None, "")}
+    if code := tool_exit_code(data):
+        out["exit_code"] = code
+    return out
+
+
 def _compact_bubble(b: dict) -> dict:
     tf = b.get("toolFormerData") or None
     tool = None
     if isinstance(tf, dict) and tf.get("name"):
-        tool = {k: tf.get(k) for k in ("name", "toolCallId", "status", "params", "rawArgs", "result", "error")
+        tool = {k: tf.get(k) for k in ("name", "toolCallId", "params", "rawArgs", "result")
                 if tf.get(k) not in (None, "")}
+        tool.update(_tool_fields(tf))
     thinking = b.get("thinking")
     rec = {
         "rec": "bubble", "bubbleId": b.get("bubbleId"), "type": b.get("type"), "createdAt": b.get("createdAt"),
@@ -1226,6 +1319,23 @@ def _compact_cli_content(content):
     return out
 
 
+def _tool_outcome(item: dict) -> tuple[str, bool]:
+    """Cursor can carry the status alongside the result or inside its envelope."""
+    res = tool_result_envelope(item.get("result"))
+    value = res.get("value") if isinstance(res, dict) else None
+    status = tool_failure_status(res, value, item)
+    text = _result_text(item.get("result"))
+    streams = diagnostic_channels({key: item.get(key) for key in ("stdout", "stderr")})
+    if streams and streams != text:
+        text = "\n".join(filter(None, (text, streams)))
+    if item.get("error"):
+        text = f"[error] {json_text(item['error'])}\n{text}".rstrip()
+    text = tool_status_text(text, status)
+    if code := tool_exit_code(item, res, value):
+        return f"[exit {code}]\n{text}".rstrip(), True
+    return text, status is not None
+
+
 def _result_text(res) -> str:
     if res is None:
         return ""
@@ -1235,20 +1345,13 @@ def _result_text(res) -> str:
             return to_text([r.get("chunk") or r.get("title") for r in parsed["references"] if isinstance(r, dict)])
         return res
     if isinstance(res, dict):
-        val = res.get("value") if "value" in res else res
-        if isinstance(val, dict):
-            for k in ("content", "output", "stdout", "text"):
-                if isinstance(val.get(k), str):
-                    extra = val.get("stderr")
-                    return val[k] + (f"\n[stderr]\n{extra}" if isinstance(extra, str) and extra.strip() else "")
-        if res.get("status") not in (None, "success") and res.get("error"):
-            return f"[{res['status']}] {json_text(res['error'])}"
-        return json_text(val)
+        return diagnostic_channels(res) or json_text(res.get("value", res))
     return json_text(res)
 
 
 def _task_result(res) -> str:
     """The sub-agent's final answer from an SDK task result (which embeds the whole run)."""
+    res = tool_result_envelope(res)
     val = res.get("value") if isinstance(res, dict) else None
     steps = val.get("conversationSteps") if isinstance(val, dict) else None
     if isinstance(steps, list):

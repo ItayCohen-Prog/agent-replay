@@ -19,11 +19,13 @@ from __future__ import annotations
 import hashlib
 import re
 import sqlite3
+from bisect import bisect_left, bisect_right
 from pathlib import Path
 
 import orjson
 
-from ..model import Msg, json_text, parse_ts, provider_for_model, to_text
+from ..model import (Msg, diagnostic_channels, json_text, parse_ts, provider_for_model, to_text,
+                     tool_exit_code, tool_failure_status, tool_result_envelope, tool_status_text)
 from .base import ExportContext, HostImport, ParseJob, Source, home
 
 SRC = "t3"
@@ -100,10 +102,249 @@ def _j(text):
         return text
 
 
+def _record_time(row, runs):
+    payload = row.get("p") or {}
+    run = runs.get(row.get("run_id"), {})
+    ts = parse_ts(row.get("created_at") or payload.get("createdAt") or payload.get("completedAt")
+                  or row.get("updated_at"))
+    # Edits can arrive well after the original answer.
+    end = parse_ts(run.get("completed_at"))
+    if end is not None and ts is not None:
+        ts = min(end, ts)
+    return ts
+
+
+def _associate_runs(rows, runs):
+    """Recover missing projection links only for unambiguous run times.
+
+    Run intervals may overlap. Sweep their endpoints once, using an exact
+    role boundary to break ties when two adjacent runs share a timestamp.
+    """
+    events = []
+    for row in rows:
+        if not row.get("run_id"):
+            ts = _record_time(row, runs)
+            if ts is not None:
+                events.append((ts, 1, row))
+    if not events:
+        return
+    boundaries = {}
+    for rid, run in runs.items():
+        start, end = parse_ts(run.get("requested_at")), parse_ts(run.get("completed_at"))
+        if start is not None and end is not None and start <= end:
+            events.extend(((start, 0, rid), (end, 2, rid)))
+        for role, ts in (("user", start), ("assistant", end)):
+            if ts is not None:
+                key = (role, ts)
+                boundaries[key] = rid if key not in boundaries else None
+
+    active = set()
+    for ts, kind, value in sorted(events, key=lambda e: e[:2]):
+        if kind == 0:
+            active.add(value)
+        elif kind == 2:
+            active.discard(value)
+        else:
+            role = value.get("role") or (value.get("type") or "").removesuffix("_message")
+            rid = boundaries.get((role, ts))
+            if rid is None and len(active) == 1:
+                rid = next(iter(active))
+            if rid:
+                value["run_id"] = rid
+
+
+def _merge_projections(items, messages):
+    """Combine duplicate message projections before filtering and clock inference.
+
+    Keep the item ordinal and native ID. Prefer the explicit run on either
+    projection over the item's edit time, and keep sender metadata from both.
+    """
+    for item in items:
+        if item.get("type") not in ("user_message", "assistant_message"):
+            continue
+        payload = item.get("p") or {}
+        message = messages.pop(payload.get("messageId"), None)
+        if message is None:
+            continue
+        if not item.get("run_id"):
+            item["run_id"] = message.get("run_id")
+        item["created_at"] = message.get("created_at")
+        original = message.get("p") or {}
+        item["p"] = {**original, **{k: v for k, v in payload.items() if v is not None}}
+        if not (payload.get("text") or "").strip() and original.get("text"):
+            item["p"]["text"] = original["text"]
+            item["_ref"] = message["_ref"]
+            item["id"] = message["id"]
+
+
+def _timeline(items, messages, runs):
+    """Insert message-only rows in the turn stream without reordering ordinal items.
+
+    The projections are exported separately. An item's update can arrive hours after
+    its creation, so a global sort on updated_at can move a tool past the next turn.
+    """
+    items.sort(key=lambda x: x.get("ordinal") or 0)
+    if not messages:
+        yield from items
+        return
+
+    linked = [m for m in messages if m.get("run_id")]
+    unlinked = [m for m in messages if not m.get("run_id")]
+
+    # An unlinked message must be inserted against the complete linked
+    # timeline, including answers that exist only in the message projection.
+    stream = _insert_messages(items, linked, runs)
+    if unlinked:
+        stream = _insert_messages(list(stream), unlinked, runs)
+    yield from stream
+
+
+def _insert_messages(items, missing, runs):
+    if not missing:
+        yield from items
+        return
+    anchors = {None: []}
+    prompts = {}
+    for i, it in enumerate(items):
+        rid = it.get("run_id")
+        ts = _record_time(it, runs)
+        anchors[None].append((ts, i))
+        if rid:
+            anchors.setdefault(rid, []).append((ts, i))
+            if it.get("type") == "user_message" or it.get("role") == "user":
+                prompts.setdefault(rid, i)
+
+    # Ordinal is authoritative. Cap late updates at the next item's time,
+    # so an edit cannot drag every subsequent timestamp forward.
+    for sequence in anchors.values():
+        ceiling = float("inf")
+        for j in range(len(sequence) - 1, -1, -1):
+            ts, i = sequence[j]
+            if ts is not None:
+                ceiling = min(ts, ceiling)
+            sequence[j] = (ceiling, i)
+
+    slots = {}
+    # A whole run can be present only in the messages projection. Give it a
+    # slot between its neighboring runs, independent of their edit timestamps.
+    ordered = sorted(runs, key=lambda rid: runs[rid].get("ordinal") or 0)
+    run_order = {rid: i for i, rid in enumerate(ordered)}
+    before = len(items)
+    message_only = {}
+    for rid in reversed(ordered):
+        if rid in anchors:
+            before = anchors[rid][0][1]
+        else:
+            message_only[rid] = before
+    for m in missing:
+        rid = m.get("run_id")
+        assistant = m.get("role") == "assistant"
+        run = runs.get(rid) or {}
+        ts = _record_time(m, runs)
+        if ts is None:
+            ts = parse_ts(run.get("completed_at" if assistant else "requested_at"))
+        seq = anchors.get(rid, anchors[None])
+        if rid in message_only:
+            pos = message_only[rid]
+        elif not seq:
+            pos = 0
+        elif ts is None or seq[0][0] == float("inf"):
+            pos = seq[-1][1] + 1 if assistant else seq[0][1]
+        else:
+            # An answer follows items with the same timestamp. A prompt precedes them.
+            j = bisect_right(seq, (ts, len(items))) if assistant else bisect_left(seq, (ts, -1))
+            pos = seq[j][1] if j < len(seq) else seq[-1][1] + 1
+        if assistant and rid in prompts:
+            pos = max(pos, prompts[rid] + 1)
+        slots.setdefault(pos, []).append((run_order.get(rid, -1), ts or 0, assistant, m))
+
+    for i in range(len(items) + 1):
+        if i in slots:
+            for _, _, _, m in sorted(slots[i], key=lambda row: row[:3]):
+                yield m
+        if i < len(items):
+            yield items[i]
+
+
+def _stopped(row):
+    status = str(row.get("status") or "").lower()
+    return status if status in {"failed", "error", "cancelled", "canceled", "interrupted",
+                                "declined", "aborted", "expired", "timed_out"} else None
+
+
+def _by_run(timeline, runs):
+    """Keep a run's prompts, parallel tools and response in one indexed turn.
+
+    The normalized index has sequential turn boundaries. T3 item ordinals
+    describe arrival order, so an older run can still emit results after a
+    second run starts. Within each run we retain the original item order.
+    """
+    rows_by_run = {}
+    order = []
+    for row in timeline:
+        rid = row.get("run_id")
+        if not rid:
+            order.append((None, row))
+        elif rid not in rows_by_run:
+            order.append((rid, None))
+            rows_by_run[rid] = [row]
+        else:
+            rows_by_run[rid].append(row)
+    # A provider can stop before any items are finalized. Keep its position
+    # among the other runs, even when there is no prompt to replay.
+    for rid, run in runs.items():
+        if rid not in rows_by_run and _stopped(run):
+            rows_by_run[rid] = [{"rec": "empty_run", "run_id": rid}]
+            order.append((rid, None))
+    # The runs projection is exported in ordinal order. Keep unknown runs
+    # and messages outside a run in their original positions.
+    known = iter(sorted((rid for rid in runs if rid in rows_by_run),
+                        key=lambda rid: runs[rid].get("ordinal") or 0))
+    for rid, other in order:
+        if rid is None:
+            yield other
+        else:
+            yield from rows_by_run[next(known) if rid in runs else rid]
+
+
+def _with_run_status(timeline, runs):
+    """Attach an otherwise silent failure to this run, before the next prompt."""
+    rows = list(timeline)
+    last, failed, explicit = {}, {}, set()
+    for row in rows:
+        rid = row.get("run_id")
+        if rid:
+            last[rid] = row
+            if row.get("type") in ("run_interrupt_request", "run_interrupt_result"):
+                explicit.add(rid)
+            if row.get("type") == "assistant_message" and _stopped(row):
+                failed[rid] = _stopped(row)
+    for row in rows:
+        if row.get("rec") == "empty_run":
+            rid = row["run_id"]
+            run = runs[rid]
+            yield {"rec": "run_status", "run_id": rid, "id": f"run-status:{rid}", "empty": True,
+                   "status": _stopped(run), "ts": parse_ts(run.get("completed_at"))}
+            continue
+        yield row
+        rid = row.get("run_id")
+        if rid:
+            if rid in explicit or last[rid] is not row:
+                continue
+            run = runs.get(rid, {})
+            status = _stopped(run) or failed.get(rid)
+        else:
+            run = {}
+            status = _stopped(row) if row.get("type") == "assistant_message" else None
+        if status:
+            yield {"rec": "run_status", "run_id": rid, "id": f"run-status:{rid or row['id']}",
+                   "status": status, "ts": parse_ts(run.get("completed_at") or row.get("updated_at"))}
+
+
 class T3Source(Source):
     name = SRC
     label = "T3 Code"
-    parser_version = 8
+    parser_version = 27
     incremental = False
 
     def watch_paths(self):
@@ -114,7 +355,7 @@ class T3Source(Source):
         if not DB.exists():
             return []
         try:
-            con = sqlite3.connect(f"file:{DB}?mode=ro", uri=True, timeout=10)
+            con = sqlite3.connect(DB.resolve().as_uri() + "?mode=ro", uri=True, timeout=10)
             con.execute("PRAGMA query_only=ON")
         except sqlite3.Error:
             return []
@@ -423,6 +664,7 @@ class T3Source(Source):
             updated_at=parse_ts(thread.get("updated_at")),
             t3_thread_id=tid,
             provider_instance=instance,
+            model=ms.get("model"),  # shown only when no turn names its own model
             default_model=ms.get("model"),
             model_options=ms.get("options"),
             native_sessions=[f"{NATIVE_PREFIX.get(n['driver'], n['driver'])}:{n['nativeId']}" for n in natives],
@@ -437,44 +679,71 @@ class T3Source(Source):
             if s.get("child_thread_id"):
                 job.link(sid, f"t3:{s['child_thread_id']}", "delegated" if s.get("origin") == "app_owned" else "subagent")
 
-        default_model = ms.get("model")
         legacy_ids = set()
         # Messages, tool activity and plans are exported table by table; interleave them by time.
         legacy.sort(key=lambda d: (d.get("created_at") or "", d.get("sequence") or 0))
-        model = default_model
+        # The current thread selection can change long after these turns.
+        # Keep it as session metadata and use only turn-local labels below.
+        model = None
         for d in legacy:
-            if d.get("rec") == "legacy_message" and d.get("model"):
-                model = d["model"]  # the model chosen for this turn
+            if d.get("rec") == "legacy_message" and (d.get("role") == "user" or d.get("model")):
+                model = d.get("model")
+            elif d.get("kind") == "user-input.resolved":
+                model = None
             self._legacy_msg(job, sid, d, model)
             if d.get("rec") == "legacy_message":
                 legacy_ids.add(d.get("message_id"))
         imported = p.get("historyOrigin") == "v1_import"
 
-        seen_messages = set()
-        for it in sorted(items.values(), key=lambda x: x.get("ordinal") or 0):
-            if imported and not it.get("run_id") and legacy:
-                continue
-            run = runs.get(it.get("run_id")) or {}
-            model = run.get("model") or default_model
-            ip = it.get("p") or {}
-            if ip.get("messageId"):
-                seen_messages.add(ip["messageId"])
-            self._item(job, sid, it, ip, model, run)
-        for m in sorted(messages.values(), key=lambda x: x.get("created_at") or ""):
-            if m["id"] in seen_messages or m["id"] in legacy_ids:
-                continue
-            if imported and not m.get("run_id") and legacy:
-                continue
+        _merge_projections(items.values(), messages)
+        stream = [it for it in items.values() if (it.get("p") or {}).get("messageId") not in legacy_ids]
+        fallback = [m for m in messages.values() if m["id"] not in legacy_ids]
+        _associate_runs(stream + fallback, runs)
+        if imported and legacy:
+            # The old projected copy has no run IDs. Only discard it after
+            # resolving rows belonging to turns started since the migration.
+            stream = [it for it in stream if it.get("run_id")]
+            fallback = [m for m in fallback if m.get("run_id")]
+        timeline = _timeline(stream, fallback, runs)
+        previous_run = None
+        pending_request = False
+        for m in _with_run_status(_by_run(timeline, runs), runs):
             mp = m.get("p") or {}
-            run = runs.get(m.get("run_id")) or {}
-            model = run.get("model") or default_model
+            rid = m.get("run_id")
+            run = runs.get(rid) or {}
+            request = ((m.get("type") == "user_message" or m.get("role") == "user")
+                       and (mp.get("text") or "").strip()
+                       and not (mp.get("createdBy") == "agent" and
+                                (mp.get("delegatedCompletion") or mp.get("notification"))))
+            if rid and rid != previous_run:
+                # A partial export may contain tool activity without its prompt.
+                # Do not let it inherit a previous run's prompt or final answer.
+                if not request and not pending_request and not m.get("empty"):
+                    job.message(sid, Msg("event", "Run started without a recorded request",
+                                         f"run-boundary:{rid}", tool="missing_prompt",
+                                         ts=parse_ts(run.get("requested_at"))))
+                previous_run = rid
+                pending_request = False
+            elif not rid and request:
+                pending_request = True
+            elif m.get("role") == "assistant" or m.get("type") == "assistant_message":
+                pending_request = False
+            model = run.get("model")
+            if m["rec"] == "run_status":
+                job.message(sid, Msg("event", f"Run {m['status']}", m["id"], ts=m["ts"],
+                                     tool="missing_prompt" if m.get("empty") else "run_status", model=model))
+                continue
+            if m["rec"] == "item":
+                self._item(job, sid, m, mp, model, run)
+                continue
             ts = parse_ts(m.get("created_at"))
             text = mp.get("text") or ""
             if not text.strip():
                 continue
             base = dict(ts=ts, raw_ref=m["_ref"])
             if m.get("role") == "assistant":
-                job.message(sid, Msg("output", text, m["id"], author_kind="model", author=model, model=model, **base))
+                job.message(sid, Msg("output", text, m["id"], author_kind="model", author=model, model=model,
+                                     final=False if _stopped(run) else None, **base))
             else:
                 self._user_like(job, sid, m["id"], text, mp, base)
 
@@ -496,8 +765,10 @@ class T3Source(Source):
 
     def _item(self, job, sid, it, ip, model, run) -> None:
         typ = it.get("type")
+        status = it.get("status")
+        failure = tool_status_text("", status)
         nid = it["id"]
-        ts = parse_ts(ip.get("completedAt") or ip.get("createdAt") or it.get("updated_at"))
+        ts = parse_ts(ip.get("completedAt") or ip.get("createdAt") or it.get("created_at") or it.get("updated_at"))
         base = dict(ts=ts, raw_ref=it["_ref"])
         mk = dict(author_kind="model", author=model, model=model)
         if typ == "user_message":
@@ -509,7 +780,7 @@ class T3Source(Source):
             if text.strip():
                 commentary = _is_codex_commentary(job, ip)
                 job.message(sid, Msg("output", text, nid, **mk, **base,
-                                     final=False if commentary else None,
+                                     final=False if commentary or _stopped(it) or _stopped(run) else None,
                                      tool="commentary" if commentary else None))
         elif typ == "reasoning":
             text = ip.get("text") or ""
@@ -518,11 +789,18 @@ class T3Source(Source):
         elif typ == "command_execution":
             job.message(sid, Msg("tool_call", ip.get("input") or "", nid, tool="shell", **mk, **base))
             out = ip.get("output")
-            if out:
-                text = out if isinstance(out, str) else to_text(out)
-                if ip.get("exitCode") not in (None, 0):
-                    text = f"[exit {ip.get('exitCode')}]\n{text}"
-                job.message(sid, Msg("tool_result", text, f"{nid}:out", author_kind="tool", tool="shell", **base))
+            code = tool_exit_code(ip, out)
+            status = tool_failure_status(out, ip, it)
+            text = diagnostic_channels(out) or to_text(out)
+            for key in ("stdout", "stderr"):
+                extra = to_text(ip.get(key))
+                if extra and extra not in text:
+                    text = "\n".join(filter(None, (text, extra)))
+            if text or code or status:
+                if code:
+                    text = f"[exit {code}]" + (f"\n{text}" if text else "")
+                job.message(sid, Msg("tool_result", tool_status_text(text, status), f"{nid}:out",
+                                     author_kind="tool", tool="shell", **base))
         elif typ == "dynamic_tool":
             name = ip.get("toolName") or "tool"
             short = name.split("__")[-1].split(".")[-1]
@@ -542,9 +820,16 @@ class T3Source(Source):
             else:
                 job.message(sid, Msg("tool_call", json_text(inp), nid, tool=name, **mk, **base))
             out = ip.get("output")
-            if out is not None:
-                text = to_text(out.get("content") if isinstance(out, dict) and "content" in out else out)
-                job.message(sid, Msg("tool_result", text, f"{nid}:out", author_kind="tool", tool=name, **base))
+            if name.startswith(("mcp:", "mcp__", "mcp.")):
+                out = tool_result_envelope(out)
+            code = tool_exit_code(ip, out)
+            status = tool_failure_status(out, ip, it)
+            if out is not None or status or code:
+                text = diagnostic_channels(ip.get("output")) or to_text(ip.get("output"))
+                if code:
+                    text = f"[exit {code}]\n{text}".rstrip()
+                job.message(sid, Msg("tool_result", tool_status_text(text, status), f"{nid}:out",
+                                     author_kind="tool", tool=name, **base))
         elif typ == "subagent":
             child = f"t3:{ip['childThreadId']}" if ip.get("childThreadId") else None
             title = ip.get("title")
@@ -552,25 +837,36 @@ class T3Source(Source):
             job.message(sid, Msg("agent", (f"**{title}**\n\n" if title else "") + prompt, nid, direction="out",
                                  recipient=ip.get("driver") or "sub-agent", link_session=child, tool="subagent",
                                  **mk, **base))
-            if ip.get("result"):
-                job.message(sid, Msg("agent", ip["result"], f"{nid}:result", author_kind="model", author=None,
+            out = tool_result_envelope(ip.get("result"))
+            result = diagnostic_channels(ip.get("result")) or to_text(ip.get("result"))
+            if code := tool_exit_code(out, ip, it):
+                result = f"[exit {code}]\n{result}".rstrip()
+            status = tool_failure_status(out, ip, it)
+            if status:
+                job.message(sid, Msg("tool_result", tool_status_text(result, status), f"{nid}:result",
+                                     author_kind="tool", tool="subagent", link_session=child, **base))
+            elif result:
+                job.message(sid, Msg("agent", result, f"{nid}:result", author_kind="model", author=None,
                                      direction="reply", link_session=child, tool="subagent", **base))
         elif typ == "file_change":
             job.message(sid, Msg("tool_call", f"{ip.get('fileName', '')}\n\n{ip.get('diffStr', '')}", nid,
                                  tool="file_change", **mk, **base))
+            if failure:
+                job.message(sid, Msg("tool_result", failure, f"{nid}:out", author_kind="tool", tool="file_change", **base))
         elif typ == "file_search":
             job.message(sid, Msg("tool_call", ip.get("pattern") or ip.get("title") or "", nid,
                                  tool="file_search", **mk, **base))
             res = ip.get("results")
-            if res:
-                job.message(sid, Msg("tool_result", "\n".join(r.get("fileName", "") for r in res if isinstance(r, dict)),
+            if res or failure:
+                text = "\n".join(r.get("fileName", "") for r in res or [] if isinstance(r, dict))
+                job.message(sid, Msg("tool_result", tool_status_text(text, status),
                                      f"{nid}:out", author_kind="tool", tool="file_search", **base))
         elif typ == "web_search":
             job.message(sid, Msg("tool_call", "\n".join(ip.get("patterns") or []) or ip.get("title") or "",
                                  nid, tool="web_search", **mk, **base))
             res = ip.get("results")
-            if res:
-                job.message(sid, Msg("tool_result", json_text(res), f"{nid}:out", author_kind="tool",
+            if res or failure:
+                job.message(sid, Msg("tool_result", tool_status_text(json_text(res) if res else "", status), f"{nid}:out", author_kind="tool",
                                      tool="web_search", **base))
         elif typ == "notification":
             text = ip.get("summary") or json_text(ip.get("source"))
@@ -598,7 +894,7 @@ class T3Source(Source):
             failure = ip.get("failure") or {}
             if failure.get("message"):
                 text += f": {failure['message']}"
-            job.message(sid, Msg("event", text, nid, **base))
+            job.message(sid, Msg("event", text, nid, tool=typ, model=model, **base))
 
     def _legacy_msg(self, job, sid, d, default_model) -> None:
         ts = parse_ts(d.get("created_at"))
@@ -630,7 +926,10 @@ class T3Source(Source):
             self._legacy_tool(job, sid, nid, d, p, mk, base)
         elif kind == "task.completed":
             summary = p.get("summary") or d.get("summary") or kind
-            if p.get("title") and summary.strip() != (p.get("title") or "").strip():
+            if tool_status_text("", p.get("status")):
+                job.message(sid, Msg("tool_result", tool_status_text(summary, p["status"]), nid,
+                                     author_kind="tool", tool="task", **base))
+            elif p.get("title") and summary.strip() != (p.get("title") or "").strip():
                 # A sub-agent (Claude Task/Agent) handing back its result; the record names
                 # the model it ran on.
                 sub_model = p.get("model")
@@ -639,7 +938,7 @@ class T3Source(Source):
             else:
                 job.message(sid, Msg("event", f"Task completed: {summary}", nid, **base))
         elif kind in ("context-compaction", "runtime.error"):
-            job.message(sid, Msg("event", d.get("summary") or kind, nid, **base))
+            job.message(sid, Msg("event", d.get("summary") or kind, nid, tool=kind, **base))
         elif kind == "user-input.requested":
             job.message(sid, Msg("event", f"Asked the user: {d.get('summary')}", nid, **base))
         elif kind == "user-input.resolved":
@@ -653,7 +952,11 @@ class T3Source(Source):
         it = p.get("itemType")
         name = data.get("toolName") or it or "tool"
         inp = data.get("input")
+        # v1 generic tools store literal command output in data.result. Only
+        # a typed MCP or delegation record can carry a serialized envelope.
         result = data.get("result")
+        outcome = tool_result_envelope(result) if name in AGENT_TOOLS or it == "mcp_tool_call" else result
+        status = tool_failure_status(p, data, item, outcome, tool_result_envelope(item.get("result")))
         if inp is None and item:
             # Codex items carry their own input and output.
             if it == "command_execution":
@@ -678,6 +981,10 @@ class T3Source(Source):
                     job.message(sid, Msg("agent", item["prompt"], nid, direction="out", tool=tool,
                                          recipient=", ".join(item.get("receiverThreadIds") or []) or "sub-agent",
                                          **mk, **base))
+                    if status:
+                        text = diagnostic_channels(item.get("result")) or to_text(item.get("error") or item.get("result"))
+                        job.message(sid, Msg("tool_result", tool_status_text(text, status), f"{nid}:out",
+                                             author_kind="tool", tool=tool, **base))
                     return
                 name, inp = f"collaboration.{tool}", {k: v for k, v in item.items() if k not in ("type", "id")}
         short = name.split("__")[-1]
@@ -686,8 +993,12 @@ class T3Source(Source):
             prompt = inp.get("prompt") or ""
             job.message(sid, Msg("agent", (f"**{desc}**\n\n" if desc else "") + prompt, nid, direction="out",
                                  recipient=inp.get("subagent_type") or "sub-agent", tool=name, **mk, **base))
-            text = to_text(result.get("content") if isinstance(result, dict) else result) if result is not None else ""
-            if text and not text.startswith("Async agent launched"):
+            text = diagnostic_channels(result)
+            if status:
+                text = text or to_text(result)
+                job.message(sid, Msg("tool_result", tool_status_text(text, status), f"{nid}:out",
+                                     author_kind="tool", tool=name, **base))
+            elif text and not text.startswith("Async agent launched"):
                 sub_model = (result.get("resolvedModel") or result.get("model")) if isinstance(result, dict) else None
                 job.message(sid, Msg("agent", text, f"{nid}:out", author_kind="model",
                                      author=sub_model or "sub-agent", model=sub_model,
@@ -709,14 +1020,10 @@ class T3Source(Source):
             text = json_text(inp) if inp is not None and not isinstance(inp, str) else (
                 inp or p.get("detail") or d.get("summary") or "")
             job.message(sid, Msg("tool_call", text, nid, tool=name, **mk, **base))
-        if result is not None and result != "":
-            if isinstance(result, dict) and "content" in result:
-                text = to_text(result["content"])
-                if result.get("is_error"):
-                    text = f"[error] {text}"
-            else:
-                text = to_text(result) if not isinstance(result, dict) else json_text(result)
-            job.message(sid, Msg("tool_result", text, f"{nid}:out", author_kind="tool", tool=name, **base))
+        if status or result not in (None, ""):
+            text = (diagnostic_channels(result) or json_text(result)) if result is not None else ""
+            job.message(sid, Msg("tool_result", tool_status_text(text, status), f"{nid}:out",
+                                 author_kind="tool", tool=name, **base))
 
     # -- cross-source reconciliation -----------------------------------------------------
     def finalize(self, indexer) -> None:

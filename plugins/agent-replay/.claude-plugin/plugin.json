@@ -1,0 +1,11 @@
+{
+  "name": "agent-replay",
+  "version": "0.1.0",
+  "description": "Search local coding sessions, investigate failure signals and inspect replay outcomes.",
+  "author": {
+    "name": "Itay Avraham Cohen"
+  },
+  "network": {
+    "hosts": []
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "agent-replay": {
+      "command": "agent-replay",
+      "args": ["mcp"]
+    }
+  }
+}

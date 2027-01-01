@@ -218,6 +218,10 @@ def create_app(cfg: Config) -> FastAPI:
         hosts = {"*"}  # deliberately served to the network
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=sorted(hosts))
 
+    from agent_replay.api import replay_router
+
+    app.include_router(replay_router(cfg.db_path))
+
     # -- status / facets ---------------------------------------------------------------
     @app.get("/api/status")
     def status():

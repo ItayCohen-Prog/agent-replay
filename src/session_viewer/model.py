@@ -177,6 +177,94 @@ def to_text(value) -> str:
         return str(value)
 
 
+_OUTPUT_FIELDS = ("content", "output", "text", "stdout", "stderr", "error")
+_RESULT_FIELDS = {*_OUTPUT_FIELDS, "status", "exitCode", "exit_code", "is_error", "isError",
+                  "metadata", "duration_seconds", "value"}
+
+
+def diagnostic_channels(data) -> str:
+    """Keep all the diagnostic streams, including a main response alongside stderr."""
+    if not isinstance(data, dict):
+        return to_text(data)
+    parts = [to_text(data.get(key)) for key in _OUTPUT_FIELDS]
+    value = data.get("value")
+    if isinstance(value, dict):
+        parts.extend(to_text(value.get(key)) for key in _OUTPUT_FIELDS)
+    elif value is not None:
+        parts.append(to_text(value))
+    return "\n".join(filter(None, parts))
+
+
+def tool_result_envelope(value):
+    """Decode at most one explicit result envelope, leaving ordinary JSON logs alone."""
+    if not isinstance(value, str) or not value.lstrip().startswith("{"):
+        return value
+    import orjson
+
+    try:
+        obj = orjson.loads(value)
+    except orjson.JSONDecodeError:
+        return value
+    if not isinstance(obj, dict):
+        return value
+    # Text and error alone are ambiguous outside a small protocol object.
+    # Leave unrelated status documents (build IDs, logs, etc.) as literal text.
+    if not obj.keys() <= _RESULT_FIELDS and not any(
+        k in obj for k in ("content", "output", "value", "stdout", "stderr")
+    ):
+        return value
+    if any(k in obj for k in ("isError", "is_error", "status", "error")) or tool_exit_code(obj):
+        return obj
+    return value
+
+
+def tool_failure_status(*records) -> str | None:
+    """An explicit failure in a result takes precedence over a completed wrapper."""
+    for data in records:
+        if not isinstance(data, dict):
+            continue
+        if data.get("isError") is True or data.get("is_error") is True or data.get("error"):
+            return "error"
+        if tool_status_text("", data.get("status")):
+            return data["status"]
+    return "error" if tool_exit_code(*records) is not None else None
+
+
+def tool_exit_code(*records) -> int | None:
+    """Find a nonzero process exit before a result envelope is flattened for display."""
+    for record in records:
+        if not isinstance(record, dict):
+            continue
+        for data in (record, record.get("metadata")):
+            if not isinstance(data, dict):
+                continue
+            for key in ("exit_code", "exitCode"):
+                code = data.get(key)
+                if isinstance(code, str) and re.fullmatch(r"-?[0-9]{1,10}", code):
+                    code = int(code)
+                if type(code) is int and code:
+                    return code
+    return None
+
+
+def tool_status_text(text: str, status: str | None) -> str:
+    """Keep a terminal tool failure even if there was no result or stderr."""
+    status = str(status or "").lower()
+    if status in ("failed", "error", "cancelled", "canceled", "interrupted", "declined"):
+        if not text.lower().startswith(("[exit ", "[error]", "[failed]", "[cancelled]", "[canceled]")):
+            marker = status if status in ("failed", "error", "cancelled", "canceled") else "error"
+            reason = f" {status}" if marker != status else ""
+            return f"[{marker}]{reason}" + (f" {text}" if text else "")
+    return text
+
+
+def outcome_text(text: str, *records) -> str:
+    """A tool's output, marked with the exit code or failure status its client recorded."""
+    if code := tool_exit_code(*records):
+        text = f"[exit {code}]\n{text}".rstrip()
+    return tool_status_text(text, tool_failure_status(*records))
+
+
 def json_text(value, limit: int = 20_000) -> str:
     """Pretty JSON for tool inputs, truncated."""
     import orjson
