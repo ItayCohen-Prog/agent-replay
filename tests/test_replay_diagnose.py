@@ -1,9 +1,11 @@
 import json
 
 import pytest
-from replay_corpus import GATE, SCOPE, ScriptedAnalyst, build
+from replay_corpus import GATE, PROJECT_FILE, SCOPE, ScriptedAnalyst, build, context, said
+from replay_index import write_index
 
-from agent_replay.diagnose import BATCH, Cache, current_leads, diagnose, render, suggest
+from agent_replay.diagnose import BATCH, Cache, current_leads, diagnose, render, suggest, summary
+from agent_replay.fixes import short_path
 from agent_replay.history import saved_fixes
 from agent_replay.incidents import triage
 from agent_replay.index import Index
@@ -35,6 +37,89 @@ def test_every_planted_cause_is_found_from_a_small_share_of_the_archive(found, t
         f"claude:gate-{i}" for i in range(4)
     }
     assert (tmp_path / "shop/AGENTS.md").read_text().count(GATE) == 1
+
+
+def _gate(folder, loaded, project):
+    """One session for each loaded instruction text, all stopped by the same rule."""
+    things = ["cart totals", "the coupon parser", "refund flow", "stock counter"]
+    rows = [
+        {
+            "id": f"s:{n}",
+            "source": "codex",
+            "model": "gpt-6.3",
+            "models": ["gpt-6.3"],
+            "project": str(project),
+            "updated_at": 1_700_000_000.0 + 3600 * n,
+            "messages": [
+                text,
+                ("user", f"Fix {things[n]} and run the tests until they pass."),
+                said(f"AGENTS.md requires asking before I test {things[n]}. May I?", model="gpt-6.3"),
+                ("user", "Yes, run them. I already told you to."),
+            ],
+        }
+        for n, text in enumerate(loaded)
+    ]
+    folder.mkdir()
+    idx = Index.open(write_index(folder / "index.db", rows))
+    return idx, triage(idx, select_models(idx, available=[]))
+
+
+def _codex(folder, body=PROJECT_FILE):
+    return "context", f"# AGENTS.md instructions for {folder}\n\n<INSTRUCTIONS>\n{body}\n</INSTRUCTIONS>"
+
+
+def test_a_rule_is_found_when_the_session_recorded_another_path(tmp_path):
+    shop = tmp_path / "shop"
+    runs = iter(tmp_path / f"db{n}" for n in range(9))
+    (shop / "api/src").mkdir(parents=True)
+    (shop / "AGENTS.md").write_text(PROJECT_FILE)
+    (shop / "api/AGENTS.md").write_text("- Keep every handler below forty lines of code.\n")
+    target = shop / "AGENTS.md"
+    gone = tmp_path / "gone/shop-copy"
+    worktree = tmp_path / "t3/worktrees/shop/task-1/api"
+
+    def fixed(loaded, project=shop):
+        idx, local = _gate(next(runs), loaded, project)
+        done = diagnose(local, idx, ScriptedAnalyst())
+        return [(f.edits[0].old, f.edits[0].path) for f in done.fixes]
+
+    want = [(GATE, short_path(target))]
+    # Codex names the working directory, even for text from the repository root.
+    assert fixed([_codex(shop / "api/src")] * 2, shop / "api/src") == want
+    assert fixed([_codex(shop / "api")] * 2, shop / "api") == want
+    # The newest session ran in a clone that is gone, or in a worktree of the same repository.
+    assert fixed([context(target), context(target), context(gone / "AGENTS.md")]) == want
+    assert fixed([_codex(worktree)] * 2) == want
+    # A stale worktree does not keep a rule alive that the main checkout has dropped.
+    worktree.mkdir(parents=True)
+    (worktree / "AGENTS.md").write_text(PROJECT_FILE)
+    target.write_text("- Keep prices in integer cents. Never store a float.\n")
+    assert fixed([_codex(worktree)] * 2) == []
+    # Codex reads the override instead of the file, and reports the same path.
+    (shop / "AGENTS.override.md").write_text(PROJECT_FILE)
+    assert fixed([_codex(shop)] * 2) == [(GATE, short_path(shop / "AGENTS.override.md"))]
+
+
+def test_dropped_groups_are_reported_with_the_reason(tmp_path):
+    gone = tmp_path / "gone/shop/AGENTS.md"
+    idx, local = _gate(tmp_path / "db", [context(gone)] * 2, tmp_path / "gone/shop")
+    done = diagnose(local, idx, ScriptedAnalyst())
+    text = render(summary(local, done))
+    assert done.dropped == {"rule_file_not_found": 1} and short_path(gone) in text
+    assert "1 blame a rule whose file is not on this machine" in text
+    assert "says nothing about your instructions" in text
+
+
+def test_a_new_rule_never_goes_to_another_project_with_the_same_folder_name(tmp_path):
+    other = tmp_path / "other/shop"
+    other.mkdir(parents=True)
+    (other / "AGENTS.md").write_text("- Write every commit message in the past tense.\n")
+    idx, local = _gate(tmp_path / "db", [context(tmp_path / "gone/shop/AGENTS.md")] * 2, other)
+    for cluster in local.clusters:
+        for item in cluster.incidents:
+            item.signals, item.rules = {"needless_question": 1}, []
+    (lead,), _, _ = current_leads(local, idx)
+    assert lead.home is None
 
 
 def test_estimate_sends_nothing_and_brackets_the_prompt(found):
@@ -85,7 +170,7 @@ class Endless:
 @pytest.fixture
 def many(found, monkeypatch):
     idx, local = found
-    leads, dropped = current_leads(local, idx)
+    leads, dropped, lost = current_leads(local, idx)
     from dataclasses import replace
 
     from agent_replay import diagnose as module
@@ -96,7 +181,9 @@ def many(found, monkeypatch):
         item = replace(base, session_id=f"s{i}", request=f"request {i}", rules=[])
         return replace(leads[0], cluster=Cluster([item]), rules=[])
 
-    monkeypatch.setattr(module, "current_leads", lambda *_: ([copy(i) for i in range(60)], dropped))
+    monkeypatch.setattr(
+        module, "current_leads", lambda *_: ([copy(i) for i in range(60)], dropped, lost)
+    )
     return idx, local
 
 

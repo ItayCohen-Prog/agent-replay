@@ -80,6 +80,10 @@ def test_mask_before_clipping_and_search_returns_only_metadata(tmp_path):
         '{"password": "two canary99 words"}',
         "password: `canary99`",
         "Cookie: session=canary99",
+        "token => 'canary99'",
+        "mysql -u root -pcanary99 shop",
+        "https://files.example/a.zip?expires=1&sig=canary99",
+        "https://hooks.slack.com/services/T0/B0/canary99",
     ],
 )
 def test_common_secret_names_are_masked(text):
@@ -94,6 +98,8 @@ def test_common_secret_names_are_masked(text):
         "3 passed, 1 failed",
         "bypass: true",
         "primary_key=id",
+        "https://x/y?page=2&monkey=1",
+        "mysql -P 3306 -p shop",
         "docker run -u 1000:1000 app",
         "The password field is required",
         "0b7c1a52-1f0c-4c11-9a51-aaaaaaaaaaaa",

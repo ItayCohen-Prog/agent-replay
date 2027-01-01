@@ -115,8 +115,8 @@ class Incident:
     errors: list[str] = field(default_factory=list)
     copies: int = 1
     rules: list[Rule] = field(default_factory=list)
-    # Instruction files loaded in the session, for a preference that no rule covers yet.
-    files: list[str] = field(default_factory=list)
+    # Everything loaded in the session, for a preference that no rule covers yet.
+    loaded: list[Rule] = field(default_factory=list)
 
     @property
     def score(self) -> float:
@@ -507,7 +507,7 @@ def cluster(incidents: list[Incident], distance: float = 0.72) -> list[Cluster]:
         texts = [i.facet() or i.request for i in loose]
         vectors = TfidfVectorizer(
             sublinear_tf=True, max_features=20_000, stop_words="english"
-        ).fit_transform([t if _WORD.search(t) else "unknown request" for t in texts])
+        ).fit_transform([t if terms(t) else "unknown request" for t in texts])
         labels = AgglomerativeClustering(
             n_clusters=None, metric="cosine", linkage="average", distance_threshold=distance
         ).fit_predict(np.asarray(vectors.todense(), dtype=np.float32) + 1e-9)
@@ -543,7 +543,7 @@ class Triage:
             "turns_flagged": self.turns_flagged,
             "unique_incidents": len(self.incidents),
             "clusters": len(self.clusters),
-            "incidents_without_readable_rules": sum(not i.files for i in self.incidents),
+            "incidents_without_readable_rules": sum(not i.loaded for i in self.incidents),
         }
 
 
@@ -553,7 +553,6 @@ def triage(index: Index, selection: Selection, *, source=None, project=None, rec
     incidents = dedupe(flagged)
     cache: dict[str, list[Rule]] = {}
     for item in incidents:
-        loaded = _instructions(index, item.session_id, cache)
-        item.rules = match_rules(item, loaded)
-        item.files = list(dict.fromkeys(rule.path for rule in loaded))
+        item.loaded = _instructions(index, item.session_id, cache)
+        item.rules = match_rules(item, item.loaded)
     return Triage(len(sessions), len(flagged), incidents, cluster(incidents), selection)

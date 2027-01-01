@@ -12,9 +12,14 @@ pytestmark = pytest.mark.skipif(
 )
 
 
+def _sandbox():
+    """Shared CI machines can stall a container for half a minute. Only one test measures time."""
+    return Sandbox(os.environ["REPLAY_TEST_ENGINE"], timeout=180)
+
+
 def test_boundary_and_clean_workspace(tmp_path, monkeypatch):
     monkeypatch.setenv("REPLAY_FIXTURE_SECRET", "do not forward")
-    sandbox = Sandbox(os.environ["REPLAY_TEST_ENGINE"])
+    sandbox = _sandbox()
     code = """
 import os,socket
 assert os.getuid()!=0 and 'REPLAY_FIXTURE_SECRET' not in os.environ
@@ -78,7 +83,7 @@ def test_python_grading_separates_candidate_defects_from_broken_checks():
         def solve(self, prompt, files):
             return Submission(files={"price.py": next(self.candidates)})
 
-    sandbox = Sandbox(os.environ["REPLAY_TEST_ENGINE"])
+    sandbox = _sandbox()
     run = run_suite([task], Answers(), repeat=9, sandbox=sandbox)
     assert [t["status"] for t in run["trials"]] == ["pass"] + ["fail"] * 8
     assert run["summary"]["baseline"]["success_rate"] == 1 / 9
@@ -121,7 +126,7 @@ def test_python_grading_separates_candidate_defects_from_broken_checks():
 def test_grader_resolves_candidate_modules(files, check, expected):
     import json
 
-    runtime = Sandbox(os.environ["REPLAY_TEST_ENGINE"])
+    runtime = _sandbox()
     assert json.loads(runtime.run(role="check", files=files, code=check, output="")) == expected
 
 
@@ -149,7 +154,7 @@ assert subprocess.run([sys.executable,'cli.py']).returncode == 0
                 }
             )
 
-    run = run_suite([task], Commands(), repeat=2, sandbox=Sandbox(os.environ["REPLAY_TEST_ENGINE"]))
+    run = run_suite([task], Commands(), repeat=2, sandbox=_sandbox())
     assert [t["status"] for t in run["trials"]] == ["pass", "fail"]
     assert run["summary"]["baseline"]["success_rate"] == 0.5
     assert "private output" not in str(run)
@@ -162,7 +167,7 @@ def test_import_collision_is_attributed_to_original_or_submitted_tree():
     from agent_replay.runner import run_suite
 
     (task,) = load_suite(Path("examples/replay/tasks"))
-    sandbox = Sandbox(os.environ["REPLAY_TEST_ENGINE"])
+    sandbox = _sandbox()
 
     class Conflicts:
         name = fingerprint = "fixture"
@@ -174,8 +179,9 @@ def test_import_collision_is_attributed_to_original_or_submitted_tree():
             )
 
     run = run_suite([task], Conflicts(), repeat=2, sandbox=sandbox)
-    assert run["summary"]["baseline"]["fail"] == 2
-    assert all("conflicting Python module" in t["detail"] for t in run["trials"])
+    assert [(t["status"], t["detail"]) for t in run["trials"]] == [
+        ("fail", "Candidate introduced a conflicting Python module")
+    ] * 2
     task.files["sys.py"] = ""
     broken = run_suite([task], Conflicts(), sandbox=sandbox)
     assert broken["summary"]["baseline"]["error"] == 1
@@ -184,7 +190,7 @@ def test_import_collision_is_attributed_to_original_or_submitted_tree():
 def test_nested_module_and_package_collision_cannot_shadow_the_graded_function():
     import json
 
-    sandbox = Sandbox(os.environ["REPLAY_TEST_ENGINE"])
+    sandbox = _sandbox()
     start = {"shop/__init__.py": "", "shop/price.py": "def f(): return -1"}
     combined = {**start, "shop/price/__init__.py": "def f(): return 2"}
     check = "from shop.price import f\nassert f()==2"

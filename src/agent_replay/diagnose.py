@@ -70,13 +70,89 @@ def _clip(text: str, limit: int, *, tail: bool = False) -> str:
     return "…" + text[-limit:] if tail else text[:limit] + "…"
 
 
-def current_file(path: str, projects: dict[str, list[Path]]) -> Path | None:
-    """Map a path recorded in a session to the file that is in effect today."""
+def _places(path: str, projects: dict[str, list[Path]]) -> list[Path]:
+    """List where a file recorded in a session can be today, most likely first.
+
+    The recorded path alone is not enough. Codex prints every AGENTS.md between the repository root
+    and the working directory under the working directory's name, and a session can come from a
+    worktree or a clone that is gone. The caller checks the content.
+    """
     found = Path(path).expanduser()
-    # Prefer the main checkout over a worktree, which is temporary. It has the repository's name.
-    options = [p / found.name for part in reversed(found.parts) for p in projects.get(part, ())]
-    options.insert(0 if "worktrees" not in found.parts else len(options), found)
-    return next((p.resolve() for p in options if p.is_file()), None)
+    names = [found.name]
+    if found.name == "AGENTS.md":
+        # Codex prefers the override, can fall back to other names, and reports the same path.
+        names = ["AGENTS.override.md", "AGENTS.md", "CLAUDE.md"]
+
+    def upwards(folders) -> list[Path]:
+        places = dict.fromkeys(folder / name for folder in folders for name in names)
+        return [place.resolve() for place in places if place.is_file()]
+
+    here = upwards([found.parent, *found.parent.parents])
+    temporary = "worktrees" in found.parts
+    if found.is_file() and not temporary:
+        return here
+    # Another checkout of the repository. One that outlives the worktree says what is in effect.
+    parts, folders = found.parent.parts, []
+    for i in range(len(parts) - 1, 0, -1):
+        for project in projects.get(parts[i], ()):
+            # A worktree can add a folder of its own below the repository's name.
+            for rest in (parts[i + 1 :], parts[i + 2 :]):
+                folders += [project.joinpath(*rest[:n]) for n in range(len(rest), -1, -1)]
+    copies = upwards(folders)
+    return copies if temporary and copies else here + copies
+
+
+class _Disk:
+    """Find the file that holds a recorded rule today, and read each file once."""
+
+    def __init__(self, triage: Triage, index: Index):
+        projects: dict[str, list[Path]] = {}
+        rows = index.conn.execute("SELECT DISTINCT project FROM sessions WHERE project LIKE '/%'")
+        for path in (Path(row[0]) for row in rows):
+            if "worktrees" not in path.parts:
+                projects.setdefault(path.name, []).append(path)
+        self._projects = projects
+        self._texts: dict[Path, str] = {}
+        self._found: dict[str, list[Path]] = {}
+        # Another session can have recorded a copy that is still there.
+        self._copies: dict[str, dict[Rule, None]] = {}
+        for loaded in {id(i.loaded): i.loaded for i in triage.incidents}.values():
+            for rule in loaded:
+                self._copies.setdefault(rule.key, {})[rule] = None
+
+    def places(self, path: str) -> list[Path]:
+        if path not in self._found:
+            self._found[path] = _places(path, self._projects)
+        return self._found[path]
+
+    def _holds(self, path: Path, text: str) -> bool:
+        if path not in self._texts:
+            try:
+                self._texts[path] = path.read_text()
+            except (OSError, UnicodeDecodeError):
+                self._texts[path] = ""
+        return self._texts[path].count(text) == 1
+
+    def locate(self, rule: Rule) -> Path | None:
+        """The file that contains this rule word for word, looking where it was recorded first."""
+        for copy in (rule, *self._copies.get(rule.key, ())):
+            if path := next((p for p in self.places(copy.path) if self._holds(p, copy.text)), None):
+                return path
+        return None
+
+    def homes(self, loaded: list[Rule]) -> set[Path]:
+        """Files in effect today for the ones this session loaded, one for each recorded path."""
+        told: dict[str, list[str]] = {}
+        for rule in loaded:
+            told.setdefault(rule.path, []).append(rule.text)
+        homes = set()
+        for path, texts in told.items():
+            places = self.places(path)
+            held = (p for p in places if any(self._holds(p, text) for text in texts))
+            # A rewritten file is still the one in effect, but only at the recorded path.
+            same = Path(path).expanduser().resolve()
+            homes.add(next(held, same if same in places else None))
+        return homes - {None}
 
 
 @dataclass
@@ -128,51 +204,44 @@ class Lead:
         return "\n".join(lines)
 
 
-def current_leads(triage: Triage, index: Index) -> tuple[list[Lead], dict[str, int]]:
-    """Drop clusters that cannot produce an edit. This costs nothing and removes most of them."""
-    projects: dict[str, list[Path]] = {}
-    for row in index.conn.execute("SELECT DISTINCT project FROM sessions WHERE project LIKE '/%'"):
-        path = Path(row[0])
-        if "worktrees" not in path.parts:
-            projects.setdefault(path.name, []).append(path)
-    files: dict[str, tuple[Path, str] | None] = {}
+def current_leads(triage: Triage, index: Index) -> tuple[list[Lead], dict[str, int], list[str]]:
+    """Drop clusters that cannot produce an edit. This costs nothing and removes most of them.
 
-    def open_file(name: str) -> Path | None:
-        if name not in files:
-            path = current_file(name, projects)
-            try:
-                files[name] = (path, path.read_text()) if path else None
-            except (OSError, UnicodeDecodeError):
-                files[name] = None
-        return files[name][0] if files[name] else None
-
-    def live(rule: Rule) -> Path | None:
-        path = open_file(rule.path)
-        return path if path and files[rule.path][1].count(rule.text) == 1 else None
-
-    leads, dropped = [], Counter()
+    Also return the recorded paths of blamed rules whose file is not on this machine.
+    """
+    disk = _Disk(triage, index)
+    leads, dropped, lost = [], Counter(), Counter()
     for item in triage.clusters:
         votes: Counter = Counter()
-        rules = {}
+        # One rule can come with several recorded paths, and any of them may be gone.
+        recorded: dict[str, Counter[Rule]] = {}
         for incident in item.incidents:
             for place, rule in enumerate(incident.rules):
                 votes[rule.key] += 1 / (1 + place)
-                rules[rule.key] = rule
-        kept = [(rules[key], path) for key, _ in votes.most_common(6) if (path := live(rules[key]))]
-        blamed = any(i.blames_instructions and i.rules for i in item.incidents)
+                recorded.setdefault(rule.key, Counter())[rule] += 1
+        kept = []
+        for key, _ in votes.most_common(6):
+            for rule, _ in recorded[key].most_common():
+                if path := disk.locate(rule):
+                    kept.append((rule, path))
+                    break
+        blamed = {i.rules[0] for i in item.incidents if i.blames_instructions and i.rules}
         if not any(i.noticed for i in item.incidents):
             dropped["tool_noise_only"] += 1
         elif blamed and not kept:
-            dropped["rule_already_changed"] += 1
+            if any(disk.places(rule.path) for rule in blamed):
+                dropped["rule_already_changed"] += 1
+            else:
+                dropped["rule_file_not_found"] += 1
+                lost.update({rule.path for rule in blamed})
         elif not kept and len(item.incidents) < 2:
             dropped["one_off_without_a_rule"] += 1
         else:
-            shared = Counter(path for i in item.incidents for path in {open_file(f) for f in i.files})
-            shared.pop(None, None)
+            shared = Counter(path for i in item.incidents for path in disk.homes(i.loaded))
             home = max(shared, key=lambda p: (shared[p], len(p.parts)), default=None)
             leads.append(Lead(item, kept[:3], home))
     leads.sort(key=lambda lead: (lead.tier, -lead.cluster.rank * (2 if lead.rules else 1)))
-    return leads, dict(dropped)
+    return leads, dict(dropped), [short_path(path) for path, _ in lost.most_common()]
 
 
 @dataclass
@@ -238,6 +307,7 @@ class Diagnosis:
     rejected: list[dict] = field(default_factory=list)
     leads: int = 0
     dropped: dict[str, int] = field(default_factory=dict)
+    lost_files: list[str] = field(default_factory=list)
     examined: int = 0
     reused: int = 0
     covered: int = 0
@@ -397,8 +467,8 @@ def diagnose(
     progress: Callable[[str], None] = lambda _: None,
 ) -> Diagnosis:
     """Read clusters in rank order until new ones stop producing usable fixes."""
-    leads, dropped = current_leads(triage, index)
-    done = Diagnosis(leads=len(leads), dropped=dropped, estimate=estimate(leads, limit))
+    leads, dropped, lost = current_leads(triage, index)
+    done = Diagnosis(leads=len(leads), dropped=dropped, lost_files=lost, estimate=estimate(leads, limit))
     if analyst is None:
         done.stopped = "estimate only"
         return done
@@ -511,7 +581,12 @@ def diagnose(
 def summary(triage: Triage, done: Diagnosis) -> dict:
     return {
         "models": triage.selection.describe(),
-        "local": {**triage.funnel(), "dropped_before_model": done.dropped, "cases": done.leads},
+        "local": {
+            **triage.funnel(),
+            "dropped_before_model": done.dropped,
+            "rule_files_not_found": done.lost_files,
+            "cases": done.leads,
+        },
         "model": {
             "analyst": done.analyst,
             "cases_read": done.examined,
@@ -557,6 +632,14 @@ def suggest(
     return result
 
 
+_DROPPED = {
+    "tool_noise_only": "only tool errors that nobody reacted to",
+    "rule_already_changed": "blame a rule that is no longer in its file",
+    "rule_file_not_found": "blame a rule whose file is not on this machine",
+    "one_off_without_a_rule": "happened once with no rule involved",
+}
+
+
 def render(result: dict) -> str:
     local, model, spent = result["local"], result["model"], result["model"]["usage"]
     lines = [
@@ -566,6 +649,13 @@ def render(result: dict) -> str:
     ]
     if blind := local["incidents_without_readable_rules"]:
         lines.append(f"{blind:,} incidents come from sessions that did not record their rules.")
+    dropped = local["dropped_before_model"]
+    if dropped:
+        parts = [f"{n:,} {_DROPPED[why]}" for why, n in sorted(dropped.items(), key=lambda d: -d[1])]
+        lines.append("Clusters left out: " + ", ".join(parts) + ".")
+    if lost := local["rule_files_not_found"]:
+        more = f" and {len(lost) - 5} more" if len(lost) > 5 else ""
+        lines.append("Files recorded in sessions but not found here: " + ", ".join(lost[:5]) + more)
     if not model["analyst"]:
         plan = result["estimate"]
         return "\n".join(
@@ -588,7 +678,11 @@ def render(result: dict) -> str:
     if model["cases_without_a_usable_reply"]:
         lines.append(f"{model['cases_without_a_usable_reply']} cases got no usable reply. Run again.")
     if not result["fixes"]:
-        lines.append("No instruction caused a failure that these cases can show.")
+        lines.append(
+            f"No usable fix came out of the {model['cases_read']} cases read."
+            if model["cases_read"]
+            else "No case was left to read, so this says nothing about your instructions."
+        )
     if result["rejected"]:
         lines += ["", "Rejected proposals:"]
         lines += [f"  {r['title']}: {r['reason']}" for r in result["rejected"]]

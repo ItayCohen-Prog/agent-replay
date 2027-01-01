@@ -32,6 +32,8 @@ _EFFORT = re.compile(r"-(?:minimal|low|medium|high|xhigh|max|thinking|fast)$")
 def canonical(model: str) -> str:
     """Treat dated snapshots, context windows and effort suffixes as one model."""
     name = re.sub(r"\[[^\]]*\]$", "", model.strip().lower()).rpartition("/")[2]
+    if "claude" in name:  # Bedrock: global.anthropic.claude-opus-5-5-20261001-v1:0
+        name = re.sub(r"^(?:[a-z]+\.)?anthropic\.|(?<!claude)-v\d+(?::\d+\w*)*$", "", name)
     previous = None
     while previous != name:
         previous = name
@@ -44,7 +46,6 @@ def canonical(model: str) -> str:
 
 def _one_spelling(name: str) -> str:
     """Clients spell a release differently. Use the provider's own form, such as claude-opus-5-5."""
-    name = re.sub(r"^(?:[a-z]+\.)?anthropic\.|-v\d+(?::\d+)?$", "", name) if "claude" in name else name
     if found := re.fullmatch(r"claude-(\d+(?:[.-]\d{1,2})?)-([a-z]+)", name):
         name = f"claude-{found[2]}-{found[1]}"
     if name.startswith("claude-"):

@@ -31,6 +31,7 @@ _WRAPPERS = {
 }
 # A long script written as bash -c "$(cat <<'EOF' … EOF)".
 _INLINE = re.compile(r"\A\s*\$\(\s*cat\s*<<-?\s*(['\"]?)(\w+)\1\n(.*?)\n\s*\2\s*\)\s*\Z", re.S)
+_VARIABLE = re.compile(r"\$\{?(\w+)\}?")
 _OPAQUE = {"raw_string", "ansi_c_string", "comment", "heredoc_start", "heredoc_end"}
 
 
@@ -85,7 +86,7 @@ def _scripts(words: list[str]) -> list[str]:
     """Shell code that a program receives as an argument."""
     program, rest = basename(words[0]), words[1:]
     if program == "eval":
-        return [" ".join(rest)]
+        return [_INLINE.sub(r"\3", " ".join(rest))]
     if program == "trap":
         return rest[:1] if len(rest) > 1 and rest[0] != "-" else []
     if program in {"su", "runuser"}:
@@ -190,8 +191,11 @@ def simple_commands(line: str, depth: int = 0) -> list[str]:
     found: list[str] = []
     for words in words_of.values():
         # CLI="gh pr"; $CLI merge 41
-        if words and (name := re.fullmatch(r"\$\{?(\w+)\}?", words[0])) and name[1] in variables:
+        if words and (name := _VARIABLE.fullmatch(words[0])) and name[1] in variables:
             words[:1] = variables[name[1]].split() or [""]
+        if words and basename((_unwrap(words)[0] or [""])[0]) in _SHELLS | {"eval"}:
+            # script="npm test"; bash -c "$script"
+            words[1:] = [_VARIABLE.sub(lambda m: variables.get(m[1], m[0]), w) for w in words[1:]]
     for node, owner in nodes:
         ran = functions[owner] if owner else found
         commands, scripts = _expand(words_of[node.id])

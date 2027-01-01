@@ -9,7 +9,14 @@ from replay_index import write_index
 
 from agent_replay.diagnose import diagnose
 from agent_replay.fixes import short_path
-from agent_replay.incidents import citations, instruction_files, paragraphs, triage
+from agent_replay.incidents import (
+    Incident,
+    citations,
+    cluster,
+    instruction_files,
+    paragraphs,
+    triage,
+)
 from agent_replay.index import Index
 from agent_replay.models import Selection, select_models
 from session_viewer.sources.claude import ClaudeSource
@@ -207,6 +214,12 @@ def test_sessions_without_recorded_rules_are_counted(tmp_path):
     ]
     found = run(write_index(tmp_path / "index.db", rows))
     assert found.funnel()["incidents_without_readable_rules"] == 1
+
+
+def test_requests_made_only_of_common_words_still_cluster():
+    text = "what about the other"
+    items = [Incident(str(n), 0, None, "", 0.0, {"pushback": 1}, text, "") for n in range(2)]
+    assert len(cluster(items)) == 1
 
 
 def test_paragraphs_stay_verbatim():

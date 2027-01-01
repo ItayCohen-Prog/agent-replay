@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from .evals import MAX_BYTES, Submission, ToolCall, safe_name
+from .evals import MAX_BYTES, MAX_CALLS, MAX_INPUT, Submission, ToolCall, safe_name
 from .sandbox import ExecutionError
 
 HOME = "/home/agent"
@@ -119,7 +119,9 @@ def _parse(raw: bytes) -> Reply:
                 speakers[model] += 1
             for part in event["message"].get("content") or []:
                 if part.get("type") == "tool_use":
-                    value = _readable(part.get("input"))[:20_000]
+                    value = _readable(part.get("input"))
+                    if len(value) > MAX_INPUT or len(trace) == MAX_CALLS:
+                        raise ExecutionError("Claude Code made more or longer tool calls than we record")
                     trace.append(ToolCall(tool=part["name"][:200], input=value))
         elif kind == "rate_limit_event":
             windows = (event.get("rate_limit_info") or {}).get("unifiedWindows") or {}
@@ -149,7 +151,7 @@ def _parse(raw: bytes) -> Reply:
     served = speakers.most_common(1)[0][0] if speakers else next(iter(per_model), None)
     return Reply(
         str(result.get("result") or "")[:128_000],
-        trace[:500],
+        trace,
         served,
         fresh + cached,
         cached,

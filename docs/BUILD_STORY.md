@@ -22,9 +22,10 @@ session content appears here.
 | 28 | Checks again, and files nobody read | A command in backticks inside a commit message still counted as run, and `env -u CI …` hid a real one. A fix to Codex's own instruction file was replayed in a client that never reads that file, so a good fix scored zero. Three README commands failed as written. |
 | 29 | Which model is which | `gpt-oss:20b` was read as version 20, so an old local trial replaced the current GPT. One release spelled two ways counted as two models. A session that switched models counted failures of the excluded one. An API key was visible in the process list. |
 | 30 | Clients nobody had tried | OpenCode, VS Code, Hermes and Grok CLI results lost their failure status, so four broken sessions showed zero signals. `SECRET_KEY=` and `DB_PASS=` reached the analyst unmasked. |
+| 31 | Rules that moved | Codex labels the repository's `AGENTS.md` with the folder it was started in. Replay looked only there, decided the rule was gone and reported that no instruction was at fault. One session from a deleted clone hid a whole group. |
 
 Every blocker was reproduced on synthetic data first, then fixed with a regression test. Rounds
-1 to 30 all ended in REJECT.
+1 to 31 all ended in REJECT.
 
 Reviewers worked by building small archives and running the real importer, not by reading the
 diff. That is how they found that most defects sat in the seams: between a client's file format
@@ -105,6 +106,12 @@ five per arm on Opus 5.5 (the most used model) and three per arm on Opus 5.6 (th
 removed because of its result. Three were added after the first screening: two because the original
 wording gave the answer away, and one to cover a second kind of change. All were added before any fix had
 been run.
+
+The first screening also failed two guards that no rule should have blocked. The cause was our fake `git`
+and `gh`, which had no remote and gave answers an agent could not trust. We repaired them and screened the
+four pull request cases again with the same prompts and checks. The two guards and the review case went
+from 0/2 to 2/2. The merge case still failed 0/2. The review case is one of the five that did not reproduce
+the problem, so this repair removed a possible win instead of adding one.
 
 **We measured twice.** Review round 27 showed that some checks were too easy to satisfy, so we made them
 strict, closed the sandbox further and ran everything again with the same fixes. The tables show this

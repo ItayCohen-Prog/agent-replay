@@ -32,6 +32,7 @@ def index(tmp_path, *sessions):
         ("anthropic/claude-4.6-opus-high", ("claude-opus-4-6", "claude", (4, 6))),
         ("claude-opus-5.6", ("claude-opus-5-6", "claude", (5, 6))),
         ("us.anthropic.claude-opus-4-6-v1:0", ("claude-opus-4-6", "claude", (4, 6))),
+        ("global.anthropic.claude-opus-5-5-20261001-v1:0", ("claude-opus-5-5", "claude", (5, 5))),
         ("claude-3-5-sonnet-20241022", ("claude-sonnet-3-5", "claude", (3, 5))),
         ("gpt-5-5", ("gpt-5.5", "gpt", (5, 5))),
         ("gpt-4-32k", ("gpt-4-32k", "gpt", (4, 0))),

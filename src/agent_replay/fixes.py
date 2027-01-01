@@ -146,7 +146,7 @@ def apply_fix(
     return trees["files"], trees["home"]
 
 
-def short_path(path: Path) -> str:
+def short_path(path: Path | str) -> str:
     home = str(Path.home())
     return "~" + str(path)[len(home) :] if str(path).startswith(home + "/") else str(path)
 

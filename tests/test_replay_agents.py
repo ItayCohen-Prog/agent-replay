@@ -12,7 +12,7 @@ from threading import Thread
 import pytest
 
 from agent_replay import agents
-from agent_replay.agents import ClaudeCode, claude_binary, other_rules
+from agent_replay.agents import ClaudeCode, _parse, claude_binary, other_rules
 from agent_replay.evals import AnswerGrader, CommandGrader, EvalTask, FileGrader, ToolCall, ToolGrader
 from agent_replay.fixes import Edit, Fix
 from agent_replay.runner import render_run, run_suite
@@ -278,6 +278,9 @@ def test_instruction_files_the_client_skips_are_imported(files, home, imported):
         ("sudo -nu me npm test", True),
         ("bash -O extglob -c 'npm test'", True),
         ("time { npm test; }", True),
+        ('run="npm test"; bash -c "$run"', True),
+        ("run='npm test'\neval \"$run\"", True),
+        ('run="npm test"; echo "$run"', False),
         ("echo 'npm test' | tee x", False),
     ],
 )
@@ -288,6 +291,15 @@ def test_a_command_counts_only_when_it_runs(line, ran):
     ]
     assert CommandGrader(pattern="npm test").passes(trace) is ran
     assert CommandGrader(pattern="npm test", expect="not_called").passes(trace) is not ran
+
+
+def test_a_command_in_a_monitor_or_late_in_a_long_run_counts():
+    calls = [{"type": "tool_use", "name": "Bash", "input": {"command": "ls"}}] * 600
+    calls.append({"type": "tool_use", "name": "Monitor", "input": {"command": "npm test"}})
+    events = [{"type": "assistant", "message": {"content": [call]}} for call in calls]
+    events.append({"type": "result", "result": "ok"})
+    trace = _parse("\n".join(map(json.dumps, events)).encode()).trace
+    assert CommandGrader(pattern="npm test").passes(trace)
 
 
 @needs_bwrap

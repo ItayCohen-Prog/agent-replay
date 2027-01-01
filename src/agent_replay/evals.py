@@ -103,7 +103,7 @@ class CommandGrader(Contract):
         found = any(
             re.match(self.pattern, command, re.S)
             for call in trace
-            if re.search(r"bash|shell|terminal|command", call.tool, re.I)
+            if re.search(r"bash|shell|terminal|command|monitor", call.tool, re.I)
             for command in simple_commands(call.input)
         )
         return found == (self.expect == "called")
@@ -131,11 +131,16 @@ Check = Annotated[
 ]
 
 
+# Far above any real run. A solver must refuse to report a cut trace, which could hide a command.
+MAX_CALLS = 10_000
+MAX_INPUT = 500_000
+
+
 class ToolCall(Contract):
     """The input is the command for a shell tool, or the text values for any other tool."""
 
     tool: str = Field(min_length=1, max_length=200)
-    input: str = Field(default="", max_length=20_000)
+    input: str = Field(default="", max_length=MAX_INPUT)
 
 
 def validate_tree(files: dict[str, str]):
@@ -153,7 +158,7 @@ class Submission(Contract):
     output: str = Field(default="", max_length=128_000)
     files: Files = Field(default_factory=dict)
     # None means the solver cannot record tool calls, which differs from calling none.
-    trace: list[ToolCall] | None = Field(default=None, max_length=500)
+    trace: list[ToolCall] | None = Field(default=None, max_length=MAX_CALLS)
     cost_usd: float | None = Field(default=None, ge=0, le=1e8)
     latency_ms: int | None = Field(default=None, ge=0, le=86_400_000)
     served_model: str | None = Field(default=None, min_length=1, max_length=200)

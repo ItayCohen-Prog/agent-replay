@@ -103,6 +103,14 @@ on one short packet per group. [Docent](https://github.com/TransluceAI/docent)
 and [FALAT](https://arxiv.org/abs/2606.00765) have a model read whole transcripts,
 which suits a benchmark run, not years of history.
 
+A rule counts as live when its own words are in a file today, not when the
+recorded path exists. Codex [joins every `AGENTS.md`](https://developers.openai.com/codex/guides/agents-md)
+from the repository root down to the working directory and labels the result with
+the working directory. Sessions also come from worktrees and clones that are gone.
+So Replay searches the folders above, the main checkout and every other path where
+the same rule was loaded. A stale worktree does not keep a rule alive that the
+main checkout has dropped. Groups left out are counted by reason in the output.
+
 There is no default token cap. A cap hides misses. Instead we ordered the queue
 so findings come early, and stop when they dry up. We measured this on one real
 archive against six instruction problems found by hand.

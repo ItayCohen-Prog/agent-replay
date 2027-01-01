@@ -64,10 +64,14 @@ _MASKS = (
     (r"\bBearer\s+[^\s,;\"']+", "Bearer [redacted]"),
     (r"\b([a-z][a-z\d+.-]{0,20}://[^\s:/@]{0,80}:)[^\s/@]+(?=@)", r"\1[redacted]"),
     # NAME=value, name: value, "name": "value", and the same inside an escaped string.
-    (rf"(?m)({_SECRET_NAME}\\*[\"']?[ \t]*[:=]+[ \t]*){_VALUE}", r"\1[redacted]"),
+    (rf"(?m)({_SECRET_NAME}\\*[\"']?[ \t]*[:=]+>?[ \t]*){_VALUE}", r"\1[redacted]"),
     (rf"(?m)(?<![\w-])(--?[\w-]{{0,40}}?{_SECRET_NAME}[ \t]+)(?!-){_VALUE}", r"\1[redacted]"),
     (r"(\s(?:-u|--user)[ \t=]+[\"']?[^\s:\"']{1,80}:)(?!\d+(?:\s|$))[^\s\"']+", r"\1[redacted]"),
     (r"(\bsshpass\s+-p\s*)\S+", r"\1[redacted]"),
+    (r"(\b(?:mysql|mariadb)[\w-]{0,20}\s[^\n|;]{0,200}?(?-i:(?<=\s)-p))[^\s\"']+", r"\1[redacted]"),
+    # Signed links and webhooks carry their secret in the address.
+    (r"([?&](?:[\w-]{0,40}[_-])?(?:key|sig|signature|auth|code)=)[^&\s\"'`<>)]+", r"\1[redacted]"),
+    (r"(hooks\.slack\.com/[a-z]+/|/api/webhooks/|api\.telegram\.org/bot)[^\s\"'`<>)]+", r"\1[redacted]"),
     (r"\b(?:sk|pk|rk|whsec)_(?:live|test|[a-z]+)_\w{8,}|\bwhsec_\w{8,}", "[redacted]"),
     # Long random strings. Session IDs and commit hashes have no capitals.
     (r"(?-i:\b(?=[\w-]*[a-z])(?=[\w-]*[A-Z])(?=(?:[\w-]*?\d){3})[\w-]{24,}\b)", "[redacted]"),
