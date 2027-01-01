@@ -2,14 +2,16 @@
 
 import json
 import os
-import re
 import sqlite3
 from contextlib import closing
 from datetime import UTC, datetime
 from itertools import groupby
 from pathlib import Path
 
+from sklearn.feature_extraction.text import ENGLISH_STOP_WORDS
+
 from .fixes import Fix, status
+from .incidents import _WORD
 from .index import default_db_path
 
 
@@ -48,18 +50,31 @@ def save_fixes(fixes: list[dict]) -> None:
         )
 
 
+# Measured on 1,656 pairs of fixes with a shared turn, from 25 real runs: 99% of pairs that edit the same
+# words and 89% of new rules on the same topic score higher. Four pairs sorted under different topics did
+# too, and all four were rewordings. A duplicate in the list costs less than a hidden fix.
+ALIKE = 0.25
+
+
 def _likeness(new: dict, old: dict) -> float:
-    """How well a fix matches one from an earlier run. Zero means that they are different fixes."""
+    """How much two fixes say the same thing, or zero when they are different fixes."""
     shared = {(e["session_id"], e["seq"]) for e in new["evidence"]} & {
         (e["session_id"], e["seq"]) for e in old["evidence"]
     }
-    a, b = new["edits"][0], old["edits"][0]
-    # Two edits of different sentences are two fixes, even in one rule.
-    apart = a["old"] not in b["old"] and b["old"] not in a["old"]
-    if not shared or new["cause"] != old["cause"] or a["path"] != b["path"] or apart:
+    if not shared or new["cause"] != old["cause"] or len(new["edits"]) + len(old["edits"]) > 2:
         return 0
-    x, y = (set(re.findall(r"\w+", f"{f['title']} {f['edits'][0]['new']}".lower())) for f in (new, old))
-    return (1 + len(x & y)) / (1 + len(x | y))
+    a, b = new["edits"][0], old["edits"][0]
+    # Two edits of different sentences are two fixes. So is an edit that keeps the words the other one changes.
+    apart = a["old"] not in b["old"] and b["old"] not in a["old"]
+    if a["path"] != b["path"] or apart or (b["old"] and b["old"] in a["new"]):
+        return 0
+    x, y = (
+        set(_WORD.findall(" ".join([f["title"], f["root_cause"], f["expected"], e["new"]]).lower()))
+        - ENGLISH_STOP_WORDS
+        for f, e in ((new, a), (old, b))
+    )
+    score = len(x & y) / max(1, len(x | y))
+    return score if score >= ALIKE else 0
 
 
 def _current(fixes: list[dict]) -> list[dict]:

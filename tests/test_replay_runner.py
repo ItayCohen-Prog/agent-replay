@@ -132,6 +132,65 @@ def test_a_reworded_fix_is_listed_once(tmp_path, monkeypatch):
     assert deploy["edits"][0]["new"] in listed()
 
 
+def test_different_fixes_from_one_turn_stay_listed(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENT_REPLAY_HOME", str(tmp_path))
+    first, second = "Ask the user before every test run.", "Compare five sources before every answer."
+    told = {
+        "tests": ("Run requested tests without asking", "The user approved each run.", first),
+        "sources": ("Limit research to outside facts", "No source settles a design choice.", second),
+        "mood": ("Imperative commit subjects", "No rule says how to word a subject.", ""),
+        "mood again": (
+            "Commit subjects are commands",
+            "No rule covers how to word a commit subject.",
+            "",
+        ),
+        "ticket": ("Ticket numbers in commits", "Messages lacked their ticket.", ""),
+        "ticket again": ("End commits with the ticket number", "Commit messages lacked the ticket.", ""),
+        "schema": ("Apply pending migrations", "The service restarted on an old schema.", ""),
+    }
+    new = {
+        "tests": "Run the tests a task asks for.",
+        "sources": f"{first} Look for sources only when the answer depends on outside facts.",
+        "mood": "- Write commit subjects in the imperative mood.",
+        "mood again": "- Use the imperative mood for commit subjects.",
+        "ticket": "- End every commit message with the ticket number.",
+        "ticket again": "- Put the ticket number at the end of each commit message.",
+        "schema": "- Apply pending schema changes before restarting a service.",
+    }
+
+    def runs(*names):
+        """Save one run per name, all about the same turn, and return what the list shows."""
+        (tmp_path / "runs.db").unlink(missing_ok=True)
+        ids = {}
+        for group in names:
+            made = []
+            for name in group.split(" + "):
+                title, cause, old = told[name]
+                old = f"{first} {second}" if name == "sources" else old
+                fix = FIX.model_copy(
+                    update={
+                        "title": title,
+                        "root_cause": cause,
+                        "expected": title,
+                        "cause": "instruction" if old else "missing",
+                        "edits": [Edit(path=str(tmp_path / "A.md"), old=old, new=new[name])],
+                        "evidence": [Evidence(session_id="s", seq=1)],
+                    }
+                )
+                ids[fix.id] = name
+                made.append({**fix.model_dump(), "id": fix.id})
+            save_fixes(made)
+        return {ids[f["id"]]: [ids[i] for i in f["replaces"]] for f in saved_fixes()}
+
+    assert runs("tests", "sources") == {"sources": [], "tests": []}, "the bullet still asks before tests"
+    assert runs("mood", "schema") == {"schema": [], "mood": []}
+    assert runs("mood", "mood again") == {"mood again": ["mood"]}
+    assert runs("mood + ticket", "ticket again", "mood again") == {
+        "mood again": ["mood"],
+        "ticket again": ["ticket"],
+    }
+
+
 def test_kept_answers_explain_a_score_and_never_overwrite(tmp_path):
     folder = tmp_path / "answers"
     run_suite([task("improve"), task("timeout")], Fixture(), fix=FIX, keep=folder)
