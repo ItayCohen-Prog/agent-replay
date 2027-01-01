@@ -96,6 +96,8 @@ def problems(fix: Fix) -> list[str]:
 
 def replace_once(text: str, edit: Edit) -> str:
     if not edit.old:
+        if " ".join(edit.new.split()) in " ".join(text.split()):
+            raise ValueError(f"{edit.path} already contains the new rule")
         return text.rstrip("\n") + ("\n\n" if text.strip() else "") + edit.new.strip("\n") + "\n"
     if text.count(edit.old) != 1:
         raise ValueError(f"expected the original wording exactly once in {edit.path}")
@@ -166,11 +168,27 @@ def render_diff(fix: Fix) -> str:
     return "".join(line if line.endswith("\n") else line + "\n" for line in lines)
 
 
+def status(fix: Fix) -> str:
+    """Compare a fix with the files as they are now: open, applied, or changed in another way."""
+    states = set()
+    for edit in fix.edits:
+        try:
+            text = " ".join(Path(edit.path).expanduser().read_text().split())
+        except (OSError, ValueError):
+            return "file not found"
+        old, new = (" ".join(part.split()) for part in (edit.old, edit.new))
+        if new and new in text:
+            states.add("applied")
+        else:
+            states.add("open" if old in text else "changed")
+    return states.pop() if len(states) == 1 else "changed"
+
+
 def load_fix(path: Path) -> Fix:
     """Read a fix file, including one exported with fixes ID --json and edited since."""
     data = json.loads(read_bytes(path))
     if isinstance(data, dict):
-        data = {k: v for k, v in data.items() if k not in {"id", "created", "result", "diff"}}
+        data = {k: v for k, v in data.items() if k not in {"id", "created", "result", "diff", "status"}}
     fix = Fix.model_validate(data)
     if found := problems(fix):
         raise ValueError(f"{path} {', '.join(found)}")

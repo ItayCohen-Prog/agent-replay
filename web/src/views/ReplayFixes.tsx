@@ -17,6 +17,7 @@ interface Fix {
   sessions: number;
   evidence: Array<{ session_id: string; seq: number }>;
   diff: string;
+  status: "open" | "applied" | "changed" | "file not found";
   result: { id: string; adapter: string; summary: Record<string, Arm> } | null;
 }
 
@@ -35,6 +36,12 @@ function Diff({ text }: { text: string }) {
   );
 }
 
+const STATUS = {
+  applied: "Already in the file",
+  changed: "Outdated: the file has changed since",
+  "file not found": "The file is not on this machine",
+};
+
 function Card({ fix }: { fix: Fix }) {
   const before = fix.result?.summary.baseline;
   const after = fix.result?.summary.proposed;
@@ -47,6 +54,11 @@ function Card({ fix }: { fix: Fix }) {
           {fix.sessions === 1 ? "session" : "sessions"}
         </span>
       </div>
+      {fix.status !== "open" && (
+        <p>
+          <strong>{STATUS[fix.status]}</strong>
+        </p>
+      )}
       <p>{fix.root_cause}</p>
       <Diff text={fix.diff} />
       <dl>
@@ -72,6 +84,8 @@ function Card({ fix }: { fix: Fix }) {
             <a href={runHref(fix.result.id)}>
               {before.pass}/{before.graded} passed before, {after.pass}/{after.graded} after
             </a>
+          ) : fix.status !== "open" ? (
+            "Not tested"
           ) : (
             <>
               Not tested yet. <code>agent-replay run SUITE --claude opus --fix {fix.id}</code>

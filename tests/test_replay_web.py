@@ -92,6 +92,8 @@ def test_browser(tmp_path, monkeypatch):
     candidate.write_text('{"output":"ok","latency_ms":750,"cost_usd":0.002}')
     record(run_suite(load_suite(task), Imported(candidate)))
     ask, pick = "Ask before every test run.", "Compare five sources before any answer."
+    rules = tmp_path / "AGENTS.md"
+    rules.write_text(f"{ask}\n\n{pick}\n\nStore prices in whole cents.\n")
     fix = Fix(
         title="Run requested tests without asking",
         cause="instruction",
@@ -100,7 +102,7 @@ def test_browser(tmp_path, monkeypatch):
         guard="Other test runs still need a question.",
         edits=[
             Edit(
-                path="~/shop/AGENTS.md",
+                path=str(rules),
                 old=ask,
                 new="Ask before a test run, unless the user already asked for one.",
             )
@@ -117,7 +119,7 @@ def test_browser(tmp_path, monkeypatch):
             "guard": "Library and price comparisons still need sources.",
             "edits": [
                 Edit(
-                    path="~/shop/AGENTS.md",
+                    path=str(rules),
                     old=pick,
                     new="Compare five sources before an answer that depends on prices or versions.",
                 )
@@ -126,7 +128,13 @@ def test_browser(tmp_path, monkeypatch):
             "sessions": 3,
         }
     )
-    save_fixes([{**f.model_dump(), "id": f.id} for f in (fix, untested)])
+    applied = untested.model_copy(
+        update={
+            "title": "Keep prices in cents",
+            "edits": [Edit(path=str(rules), old="Store prices.", new="Store prices in whole cents.")],
+        }
+    )
+    save_fixes([{**f.model_dump(), "id": f.id} for f in (fix, untested, applied)])
     record(
         run_suite(
             [load_task(task).model_copy(update={"files": RULES})], FollowsRules(), fix=fix, repeat=5

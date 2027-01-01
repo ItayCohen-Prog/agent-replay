@@ -13,7 +13,7 @@ from pathlib import Path
 
 from .adapters import Chat, Imported, Script
 from .agents import ClaudeCode
-from .diagnose import PATIENCE, make_analyst, render, render_fix, saved_fix, suggest
+from .diagnose import PATIENCE, make_analyst, render, render_fix, saved_fix, suggest, with_status
 from .evals import (
     CommandGrader,
     ContainsGrader,
@@ -104,6 +104,7 @@ def fixes(args):
     if args.id and not found:
         raise ValueError("fix not found")
     if args.json:
+        found = [with_status(item) for item in found]
         output(found[0] if args.id else found)
     else:
         print("\n".join(render_fix(item) for item in found) or "No saved fixes yet.")

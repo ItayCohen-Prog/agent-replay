@@ -14,7 +14,7 @@ from mcp.types import ToolAnnotations
 from pydantic import Field
 
 from .adapters import Script
-from .diagnose import make_analyst, suggest
+from .diagnose import make_analyst, suggest, with_status
 from .evals import load_suite
 from .history import history, record, saved_fixes
 from .index import Index
@@ -166,13 +166,15 @@ def build_server(
             jobs[key] = pool.submit(
                 diagnose, source, project, recent, models, all_models, usage_limit_percent, sends
             )
-        waiting = asyncio.wrap_future(jobs[key])
+        job = jobs[key]
+        waiting = asyncio.wrap_future(job)
         done, _ = await asyncio.wait(
             {asyncio.ensure_future(asyncio.shield(waiting))}, timeout=WAIT_SECONDS
         )
         if not done:
             return {"status": "running", "next": "Call suggest_fixes again with the same arguments."}
-        result = jobs.pop(key).result()
+        jobs.pop(key, None)  # Two calls can wait for the same job.
+        result = dict(job.result())
         if not analyst and not dry_run:
             result["next"] = (
                 "The operator can enable fixes by starting the server with --analyst claude."
@@ -182,7 +184,7 @@ def build_server(
     @server.tool(annotations=READ)
     def list_fixes(limit: Limit = 10) -> dict[str, Any]:
         """Read saved instruction fixes with their edits, evidence references and latest replay result."""
-        return {"fixes": saved_fixes(limit)}
+        return {"fixes": [with_status(fix) for fix in saved_fixes(limit)]}
 
     if bool(suite) != bool(agent):
         raise ValueError("MCP execution needs both --suite and --agent")

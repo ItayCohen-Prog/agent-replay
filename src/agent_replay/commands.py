@@ -9,9 +9,10 @@ import tree_sitter_bash
 from tree_sitter import Language, Node, Parser
 
 _BASH = Language(tree_sitter_bash.language())
-_SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
+_SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "fish"}
 # Programs that run another program, with the options that take a separate value.
 _WRAPPERS = {
+    "busybox": "",
     "command": "",
     "doas": "-C -u",
     "coproc": "",
@@ -21,7 +22,9 @@ _WRAPPERS = {
     "ionice": "-c -n -p",
     "nice": "-n --adjustment",
     "nohup": "",
+    "parallel": "-j --jobs -a --arg-file -C --colsep",
     "setsid": "",
+    "strace": "-e -o -p -s -u -P -O -S -a",
     "stdbuf": "-i -o -e",
     "sudo": "-u --user -g --group -h --host -p --prompt -C -D --chdir -T -R",
     "time": "-f --format -o --output",
@@ -89,8 +92,8 @@ def _scripts(words: list[str]) -> list[str]:
         return [_INLINE.sub(r"\3", " ".join(rest))]
     if program == "trap":
         return rest[:1] if len(rest) > 1 and rest[0] != "-" else []
-    if program in {"su", "runuser"}:
-        return [rest[i + 1] for i, w in enumerate(rest[:-1]) if w in {"-c", "--command"}]
+    if program in {"su", "runuser", "script"}:
+        return [rest[i + 1] for i, w in enumerate(rest[:-1]) if re.fullmatch(r"-\w*c|--command", w)]
     if program in _SHELLS:
         while rest and rest[0].startswith(("-", "+")):
             flag = rest.pop(0)

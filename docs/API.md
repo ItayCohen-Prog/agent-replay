@@ -153,7 +153,7 @@ These GET routes use the same host policy and configured index as Session Viewer
 | `/api/replay/report?source=codex&category=test_failure&recent=500&limit=20&offset=0` | `sessions_scanned`, `sessions_with_failures`, `by_category` (distinct sessions), `hit_counts`, `sources`, ranked `signals` with descriptions, the `models` in scope and why, `matching` and paged `sessions` with up to 12 hits each |
 | `/api/replay/hits?session_id=codex%3Afixture-tests&category=test_failure&offset=12&limit=12` | Paged `hits`, filtered `hit_count` and `offset` within one visible session. Omit the category for all signals. `model` and `all_models` set the scope as in the report. The maximum page size is 50. |
 | `/api/replay/draft?session_id=codex%3Afixture-tests&seq=2` | A [version 1 draft](REPLAY.md#task-contract) with a masked prompt, no checks or starting files and a no-store cache directive. The editor can receive requests over the task limit for shortening before download |
-| `/api/replay/fixes?limit=50` | Saved `fixes` with root cause, edits, `diff`, evidence references and the latest paired `result`. Not cached. |
+| `/api/replay/fixes?limit=50` | Saved `fixes` with root cause, edits, `diff`, `status` (`open`, `applied`, `changed` or `file not found`), evidence references and the latest paired `result`. Not cached. |
 | `/api/replay/runs?limit=25` | `runs` in reverse start order, without individual trials or task hashes |
 | `/api/replay/runs/{run_id}` | One complete structured run, including per-trial outcomes and hashes |
 

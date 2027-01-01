@@ -151,11 +151,20 @@ class ScriptedAnalyst:
     def __init__(self, weekly: float | None = None, step: float = 0.0):
         self.prompts: list[str] = []
         self.weekly, self.step = weekly, step
+        # The rule to quote when asked whether a proposed rule already exists.
+        self.existing = ""
+        self.checks: list[str] = []
 
-    def ask(self, prompt: str):
+    def ask(self, prompt: str, system: str = ""):
         import re
         from types import SimpleNamespace
 
+        if "already covered" in system:
+            self.checks.append(prompt)
+            reply = {"covered": bool(self.existing), "quote": self.existing}
+            return SimpleNamespace(
+                text=json.dumps(reply), input_tokens=100, cached_tokens=0, output_tokens=9, cost_usd=0.01
+            )
         self.prompts.append(prompt)
         head, _, cases = prompt.partition("# Cases")
         names = {

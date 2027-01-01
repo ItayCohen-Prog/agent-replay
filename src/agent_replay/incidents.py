@@ -166,12 +166,19 @@ def _similar(a: str, b: str) -> bool:
     return min(len(x), len(y)) >= 16 and len(x & y) / len(x | y) >= 0.45
 
 
+def _json_string(value: str) -> str:
+    try:
+        return json.loads(value, strict=False)
+    except ValueError:
+        return value[1:-1]
+
+
 def _comment(quote: re.Match) -> str:
     """Drop quoted assistant text but keep what the user wrote about it."""
     text = quote.group()
     if text.startswith("<"):
         found = re.findall(r'"comment": ("(?:[^"\\]|\\.)*")', text)
-        return " ".join(json.loads(value, strict=False) for value in found)
+        return " ".join(_json_string(value) for value in found)
     return " ".join(parse_qs(text.partition("?")[2].removesuffix(")")).get("comment", []))
 
 

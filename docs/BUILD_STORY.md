@@ -23,9 +23,10 @@ session content appears here.
 | 29 | Which model is which | `gpt-oss:20b` was read as version 20, so an old local trial replaced the current GPT. One release spelled two ways counted as two models. A session that switched models counted failures of the excluded one. An API key was visible in the process list. |
 | 30 | Clients nobody had tried | OpenCode, VS Code, Hermes and Grok CLI results lost their failure status, so four broken sessions showed zero signals. `SECRET_KEY=` and `DB_PASS=` reached the analyst unmasked. |
 | 31 | Rules that moved | Codex labels the repository's `AGENTS.md` with the folder it was started in. Replay looked only there, decided the rule was gone and reported that no instruction was at fault. One session from a deleted clone hid a whole group. |
+| 32 | Rules that already exist | Replay proposed a new rule because "no rule covers this" without reading the file. After the user applied a fix, the next run proposed it again. |
 
 Every blocker was reproduced on synthetic data first, then fixed with a regression test. Rounds
-1 to 31 all ended in REJECT.
+1 to 32 all ended in REJECT.
 
 Reviewers worked by building small archives and running the real importer, not by reading the
 diff. That is how they found that most defects sat in the seams: between a client's file format
@@ -75,6 +76,7 @@ them each setting found.
 | Final version, read everything, 5 runs | 6, 5, 6, 6, 6 | 138,000 to 141,000 each |
 | Final version, default stop, 5 runs | 6, 6, 6, 6, 6 | 58,000 to 60,200 each |
 | The same after round 31, default stop, 3 runs | 6, 6, 6 | 62,900 to 67,000 each |
+| The same after round 32, default stop, 3 runs | 6, 5, 6 | 64,300 to 71,900 each |
 
 The five default runs proposed 6, 7, 7, 6 and 6 fixes. All but two belong to one of the six problems. In one
 run, the sixth find is an edit to a neighboring rule with the same effect. We have not tested the two extra
@@ -86,8 +88,14 @@ read that larger archive.
 
 Round 31 showed that some groups had been left out wrongly. On this archive, 4 of the 10 groups dropped
 as "rule already changed" blamed a rule that is still in a file. With the fix, 186 groups remain instead of 176.
-Three new default runs found the same six problems and proposed 7, 6 and 6 fixes. We
-have not tested the seventh.
+A first version of that fix also accepted old copies of rules in leftover worktrees. Its three runs cost
+69,100 to 74,100 tokens and proposed 10 fixes each, some of them for files nobody will use again. We
+corrected that, and the next three runs proposed 7, 6 and 6.
+
+Since round 32, a proposed new rule is compared with the whole files before it is accepted. That took one or
+two extra calls per run. Those runs proposed 8, 5 and 7 fixes. One of them missed the server rule, so over
+all 14 default runs the count is 6 of 6 thirteen times and 5 of 6 once. We have not tested the
+proposals outside the six.
 
 The first version did not fail because the model was weak. It was allowed to skip a case without
 saying so. Asking for a verdict on every case, in smaller batches, with the strongest evidence

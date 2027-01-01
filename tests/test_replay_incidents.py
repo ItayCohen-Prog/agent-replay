@@ -95,6 +95,8 @@ def test_ordinary_replies_and_quoted_answers_are_not_complaints(tmp_path):
         "[assistant-quote-1]\n<assistant_citations>\n"
         + json.dumps([quote])
         + "\n</assistant_citations>",
+        # An invalid escape must not stop the whole run.
+        '[assistant-quote-1]\n<assistant_citations>\n{"comment": "C:\\qa is nice"}\n</assistant_citations>',
         "[Assistant quote](t3-citation://v1/a/b?text=That%27s+wrong%2C+undo+it.&comment=Nice)",
     ]
     rows = [

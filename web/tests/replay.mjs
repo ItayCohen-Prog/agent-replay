@@ -65,6 +65,7 @@ try {
   const fix = page.locator("article").filter({ hasText: "Run requested tests without asking" });
   await fix.getByText("+Ask before a test run, unless the user already asked for one.").waitFor();
   await page.locator("article").filter({ hasText: "Research outside facts" }).getByText("Not tested yet.").waitFor();
+  await page.locator("article").filter({ hasText: "Keep prices in cents" }).getByText("Already in the file").waitFor();
   assert.equal(await fix.getByRole("link", { name: "Turn 1" }).getAttribute("href"), "#/browse/codex%3Afixture-tests?seq=2");
   if (process.env.REPLAY_SCREENSHOT) await page.screenshot({ path: process.env.REPLAY_SCREENSHOT.replace(".png", "-fixes.png") });
   await fix.getByRole("link", { name: "0/5 passed before, 5/5 after" }).click();

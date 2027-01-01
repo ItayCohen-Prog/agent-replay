@@ -223,11 +223,10 @@ def test_a_slow_diagnosis_is_collected_by_a_second_call(tmp_path, monkeypatch):
             return (await server.call_tool("suggest_fixes", args))[1]
 
         assert (await call())["status"] == "running"
-        for _ in range(100):
-            result = await call()
-            if result["status"] == "done":
-                break
-            await asyncio.sleep(0.1)
+        # Two callers can collect the same result.
+        monkeypatch.setattr(mcp_server, "WAIT_SECONDS", 20)
+        result, twin = await asyncio.gather(call(), call())
+        assert result["status"] == "done" and twin == result
         assert len(result["fixes"]) == 2 and len(started) == 1
         saved = (await server.call_tool("list_fixes", {}))[1]["fixes"]
         assert {f["id"] for f in saved} == {f["id"] for f in result["fixes"]}

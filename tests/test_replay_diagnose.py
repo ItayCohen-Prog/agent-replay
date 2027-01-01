@@ -11,10 +11,11 @@ from agent_replay.diagnose import (
     current_leads,
     diagnose,
     render,
+    render_fix,
     suggest,
     summary,
 )
-from agent_replay.fixes import short_path
+from agent_replay.fixes import replace_once, short_path, status
 from agent_replay.history import saved_fixes
 from agent_replay.incidents import triage
 from agent_replay.index import Index
@@ -238,6 +239,46 @@ def test_unusable_findings_are_explained(found, change, reason, monkeypatch):
         assert not done.fixes and reason in done.rejected[0]["reason"]
     else:
         assert len(done.fixes) == 1
+
+
+def test_a_new_rule_is_checked_against_the_whole_file_first(found, tmp_path):
+    idx, local = found
+    new = "- When a test fails, print its log first."
+    change = {"cause": "missing", "old": "", "new": new}
+
+    def run(existing="", cache=None):
+        analyst = ScriptedAnalyst()
+        analyst.answers = {GATE: {**analyst.answers[GATE], **change}}
+        analyst.existing = existing
+        return analyst, diagnose(local, idx, analyst, cache=cache)
+
+    store = Cache(tmp_path / "runs.db")
+    analyst, done = run(cache=store)
+    (fix,) = done.fixes
+    # Rules the case did not show are in the question, and the answer is stored.
+    assert "Keep prices in integer cents" in analyst.checks[0] and status(fix) == "open"
+    assert run(cache=store)[0].checks == []
+    # Another rule says the same in other words.
+    _, done = run("Production deploys need the owner's explicit approval.")
+    assert not done.fixes and 'already says "Production deploys' in done.rejected[0]["reason"]
+    # The user applied the fix. Neither the stored answer nor a fresh one may propose it again.
+    path = tmp_path / "shop/AGENTS.md"
+    path.write_text(replace_once(path.read_text(), fix.edits[0]))
+    assert status(fix) == "applied" and "already contains this edit" in render_fix(fix.model_dump())
+    for cache in (store, None):
+        analyst, done = run(cache=cache)
+        assert (
+            not done.fixes and not analyst.checks and "already says this" in done.rejected[0]["reason"]
+        )
+
+
+def test_a_repeated_run_without_news_asks_nothing(many, tmp_path):
+    idx, local = many
+    cache = Cache(tmp_path / "runs.db")
+    first = diagnose(local, idx, Endless(), patience=12, cache=cache)
+    again = Endless()
+    second = diagnose(local, idx, again, patience=12, cache=cache)
+    assert again.calls == 0 and second.examined == first.examined == 12
 
 
 def test_a_malformed_reply_is_retried_then_left_for_another_run(found, tmp_path):
