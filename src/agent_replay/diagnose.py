@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import sqlite3
 from collections import Counter
@@ -21,7 +22,7 @@ from pydantic import ValidationError
 
 from .adapters import Chat
 from .agents import ClaudeCode
-from .fixes import Edit, Evidence, Fix, problems, render_diff, short_path, status
+from .fixes import Edit, Evidence, Fix, local, problems, read_rules, render_diff, short_path, status
 from .history import ledger, save_fixes
 from .incidents import Cluster, Rule, Triage, terms, triage
 from .index import Index, mask
@@ -87,7 +88,9 @@ def _places(path: str, projects: dict[str, list[Path]]) -> list[Path]:
     and the working directory under the working directory's name, and a session can come from a
     worktree or a clone that is gone. The caller checks the content.
     """
-    found = Path(path).expanduser()
+    found = local(path)
+    if not found.is_absolute():
+        return []  # Recorded on Windows, or without a folder.
     names = [found.name]
     if found.name == "AGENTS.md":
         # Codex prefers the override, can fall back to other names, and reports the same path.
@@ -95,11 +98,11 @@ def _places(path: str, projects: dict[str, list[Path]]) -> list[Path]:
 
     def upwards(folders) -> list[Path]:
         places = dict.fromkeys(folder / name for folder in folders for name in names)
-        return [place.resolve() for place in places if place.is_file()]
+        return [place.resolve() for place in places if os.path.isfile(place)]
 
     here = upwards([found.parent, *found.parent.parents])
     temporary = "worktrees" in found.parts
-    if found.is_file() and not temporary:
+    if os.path.isfile(found) and not temporary:
         return here
     # Another checkout of the repository. One that outlives the worktree says what is in effect.
     parts, folders = found.parent.parts, []
@@ -138,10 +141,7 @@ class _Disk:
 
     def _holds(self, path: Path, text: str) -> bool:
         if path not in self._texts:
-            try:
-                self._texts[path] = path.read_text()
-            except (OSError, UnicodeDecodeError):
-                self._texts[path] = ""
+            self._texts[path] = read_rules(path)
         return self._texts[path].count(text) == 1
 
     def locate(self, rule: Rule) -> Path | None:
@@ -161,7 +161,7 @@ class _Disk:
             places = self.places(path)
             held = (p for p in places if any(self._holds(p, text) for text in texts))
             # A rewritten file is still the one in effect, but only at the recorded path.
-            same = Path(path).expanduser().resolve()
+            same = local(path).resolve()
             homes.add(next(held, same if same in places else None))
         return homes - {None}
 
@@ -437,7 +437,7 @@ def _fix(finding: dict, lead: Lead, table: dict) -> Fix | str:
         return "incomplete finding"
     if cause == "instruction" and (not fix.edits[0].old or rule.text.count(fix.edits[0].old) != 1):
         return "does not quote the rule it wants to change"
-    if cause == "instruction" and path.read_text().count(fix.edits[0].old) != 1:
+    if cause == "instruction" and read_rules(path).count(fix.edits[0].old) != 1:
         return "quotes wording that appears more than once in the file"
     return "; ".join(problems(fix)) or fix
 
@@ -456,7 +456,7 @@ def _existing(fix: Fix, lead: Lead, analyst: Analyst, cache: Cache, usage: Usage
     The analyst saw a few likely rules, so "no rule covers this" is only a guess until the files are read.
     """
     new = fix.edits[0].new
-    texts = {short_path(path): path.read_text() for path in lead.files}
+    texts = {short_path(path): read_rules(path) for path in lead.files}
     flat = " ".join(new.split())
     for name, text in texts.items():
         if flat in " ".join(text.split()):
@@ -708,7 +708,7 @@ def suggest(
 
 
 _STATUS = {
-    "applied": "applied, the file already contains this edit",
+    "applied": "applied, the file already reflects this edit",
     "changed": "outdated, the file has changed since",
     "file not found": "the file is not on this machine",
 }
@@ -743,7 +743,7 @@ def render(result: dict) -> str:
             + [
                 f"Estimated {plan['minimum_tokens']:,} to {plan['maximum_tokens']:,} tokens. "
                 "Nothing has been sent.",
-                "Add --analyst claude to send masked excerpts and get fixes.",
+                "Add --analyst claude to send masked excerpts and instruction files, and get fixes.",
             ]
         )
     cost = f", ${spent['cost_usd']:.2f}" if spent["cost_usd"] is not None else ""

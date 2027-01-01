@@ -222,7 +222,7 @@ openai_model = "gpt-6-luna"
 
 Agents often fail because they follow your instructions. A rule like "ask before every merge" also stops the merge you just asked for. Agent Replay finds those cases in your own sessions, proposes an edit to the exact words that caused them, and replays the situation with and without the edit to show whether it helped.
 
-1. **Find.** Every session is sorted on your machine, for free. Only a few masked excerpts go to a model, and only if you turn that on.
+1. **Find.** Every session is sorted on your machine, for free. A model gets a few masked excerpts, and your masked instruction files when it proposes a new rule. Only if you turn that on.
 2. **Fix.** Each fix changes the text that caused the behavior and links to the turns that show it. Advice like "be more careful" is rejected.
 3. **Prove.** The same tasks run in a sandboxed Claude Code before and after the edit (Linux, with Bubblewrap and pasta). Guard tasks check that the protection you wanted still works.
 

@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
@@ -412,7 +413,9 @@ def _instructions(index: Index, session_id: str, cache: dict) -> list[Rule]:
     if session_id in cache:
         return cache[session_id]
     ids = [session_id]
-    extra = index.conn.execute("SELECT extra FROM sessions WHERE id=?", (session_id,)).fetchone()[0]
+    extra, project = index.conn.execute(
+        "SELECT extra, project FROM sessions WHERE id=?", (session_id,)
+    ).fetchone()
     try:
         ids += [s for s in json.loads(extra or "{}").get("native_sessions") or [] if isinstance(s, str)]
     except (ValueError, AttributeError):
@@ -426,6 +429,8 @@ def _instructions(index: Index, session_id: str, cache: dict) -> list[Rule]:
             (sid,),
         ):
             for path, body in instruction_files(index.full_text(row)).items():
+                if not path.startswith(("/", "~")) and (project or "").startswith("/"):
+                    path = os.path.normpath(os.path.join(project, path))
                 files.setdefault(path, body)
     cache[session_id] = [rule for path, body in files.items() for rule in paragraphs(path, body)]
     return cache[session_id]
@@ -497,7 +502,8 @@ class Cluster:
 
 def cluster(incidents: list[Incident], distance: float = 0.72) -> list[Cluster]:
     """Group incidents that share a governing rule or describe the same problem."""
-    from sklearn.cluster import AgglomerativeClustering
+    from scipy.cluster.hierarchy import fcluster, linkage
+    from scipy.spatial.distance import squareform
     from sklearn.feature_extraction.text import TfidfVectorizer
 
     if not incidents:
@@ -515,9 +521,11 @@ def cluster(incidents: list[Incident], distance: float = 0.72) -> list[Cluster]:
         vectors = TfidfVectorizer(
             sublinear_tf=True, max_features=20_000, stop_words="english"
         ).fit_transform([t if terms(t) else "unknown request" for t in texts])
-        labels = AgglomerativeClustering(
-            n_clusters=None, metric="cosine", linkage="average", distance_threshold=distance
-        ).fit_predict(np.asarray(vectors.todense(), dtype=np.float32) + 1e-9)
+        # The rows have length one, so this is the cosine distance, without a dense text matrix.
+        apart = 1 - (vectors @ vectors.T).toarray().astype(np.float32)
+        np.fill_diagonal(apart, 0)
+        tree = linkage(np.maximum(squareform(apart, checks=False), 0), "average")
+        labels = fcluster(tree, distance, "distance")
         for item, label in zip(loose, labels, strict=True):
             groups[int(label)].append(item)
     elif loose:

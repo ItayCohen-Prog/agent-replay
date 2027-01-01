@@ -16,6 +16,7 @@ dependencies = [
     "orjson>=3.10",
     "numpy>=2.0",
     "scikit-learn>=1.5",
+    "scipy>=1.14",
     "umap-learn>=0.5.7",
     "brotli>=1.2.0",
     "mcp>=1.26,<2",

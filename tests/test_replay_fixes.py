@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from agent_replay.fixes import Edit, Fix, apply_fix, load_fix, problems, render_diff
+from agent_replay.fixes import Edit, Fix, apply_fix, load_fix, problems, render_diff, status
 
 RULE = "- Ask the user before every deploy."
 
@@ -136,3 +136,34 @@ def test_a_personal_file_is_not_confused_with_the_project_one():
     assert apply_fix(fix(path=path, **added), files, home)[0] == files
     project, personal = apply_fix(fix(path="~/shop/.claude/CLAUDE.md", **added), files, home)
     assert "asked twice" in project[".claude/CLAUDE.md"] and personal == home
+
+
+TWO = "Ask the user before every test run. Ask the user before every merge."
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "before", "after"),
+    [
+        (TWO, "Ask the user before every merge.", TWO, "Ask the user before every merge."),
+        (
+            "Keep it.",
+            "Keep it, unless the user says so.",
+            "Keep it.",
+            "Keep it, unless the user says so.",
+        ),
+        (TWO, "", f"{TWO}\n\nOther.", "Other."),
+        ("", "When asked, stop.", "Other.", "Other.\n\nWhen asked, stop."),
+        ("Old words.", "New words.", "Old words.", "New words."),
+    ],
+)
+def test_status_follows_the_file(tmp_path, old, new, before, after):
+    path = tmp_path / "AGENTS.md"
+    cause = "instruction" if old else "missing"
+    change = fix(old=old, new=new, cause=cause, path=str(path))
+    assert status(change) == "file not found"
+    path.write_text(before)
+    assert status(change) == "open"
+    path.write_text(after)
+    assert status(change) == "applied"
+    path.write_text("Something else.")
+    assert status(change) == ("applied" if old and not new else "changed" if old else "open")

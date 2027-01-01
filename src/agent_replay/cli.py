@@ -243,7 +243,7 @@ def parser():
             p.add_argument(
                 "--analyst",
                 metavar="claude|URL",
-                help="send masked excerpts to Claude Code or a chat completions URL",
+                help="send masked excerpts and instruction files to Claude Code or a chat completions URL",
             )
             p.add_argument("--analyst-model", help="default: your most used Claude model")
         if name in {"run", "mcp"}:

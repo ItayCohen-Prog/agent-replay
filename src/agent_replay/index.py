@@ -74,7 +74,7 @@ _MASKS = (
     (r"(hooks\.slack\.com/[a-z]+/|/api/webhooks/|api\.telegram\.org/bot)[^\s\"'`<>)]+", r"\1[redacted]"),
     (r"\b(?:sk|pk|rk|whsec)_(?:live|test|[a-z]+)_\w{8,}|\bwhsec_\w{8,}", "[redacted]"),
     # Long random strings. Session IDs and commit hashes have no capitals.
-    (r"(?-i:\b(?=[\w-]*[a-z])(?=[\w-]*[A-Z])(?=(?:[\w-]*?\d){3})[\w-]{24,}\b)", "[redacted]"),
+    (r"(?-i:(?<![\w-])(?=[\w-]*[a-z])(?=[\w-]*[A-Z])(?=(?:[\w-]*?\d){3})[\w-]{24,}\b)", "[redacted]"),
 )
 _MASKS = tuple((re.compile(pattern, re.I), new) for pattern, new in _MASKS)
 

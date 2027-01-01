@@ -155,7 +155,8 @@ def build_server(
         """Find instructions that caused bad agent behavior and propose edits to the causal text.
 
         Sessions are filtered, deduplicated and clustered on this machine. Only a few masked excerpts
-        per cluster go to the analyst the operator configured. The result reports tokens spent, the
+        per cluster go to the analyst the operator configured, and the masked instruction files
+        when it proposes a new rule. The result reports tokens spent, the
         models in scope and why the run stopped. usage_limit_percent caps this call at a share of the
         weekly plan allowance. dry_run only estimates. A long run returns status "running": call
         again with the same arguments to collect it. Files are never edited.

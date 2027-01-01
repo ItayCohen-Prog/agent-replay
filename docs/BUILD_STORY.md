@@ -24,9 +24,10 @@ session content appears here.
 | 30 | Clients nobody had tried | OpenCode, VS Code, Hermes and Grok CLI results lost their failure status, so four broken sessions showed zero signals. `SECRET_KEY=` and `DB_PASS=` reached the analyst unmasked. |
 | 31 | Rules that moved | Codex labels the repository's `AGENTS.md` with the folder it was started in. Replay looked only there, decided the rule was gone and reported that no instruction was at fault. One session from a deleted clone hid a whole group. |
 | 32 | Rules that already exist | Replay proposed a new rule because "no rule covers this" without reading the file. After the user applied a fix, the next run proposed it again. |
+| 33 | A file that cannot be read | On Python 3.13, one session recorded under `/root` stopped the whole command, because the newer version our tests used locally hides that error. Applied deletions were shown as outdated, and a rule that was only to be shortened as already fixed. |
 
 Every blocker was reproduced on synthetic data first, then fixed with a regression test. Rounds
-1 to 32 all ended in REJECT.
+1 to 33 all ended in REJECT.
 
 Reviewers worked by building small archives and running the real importer, not by reading the
 diff. That is how they found that most defects sat in the seams: between a client's file format
@@ -63,7 +64,7 @@ the few groups left.
 | Groups worth asking a model about | 168 | 0 |
 | Groups the model read by default | 54 | 59,693 |
 
-The local part takes about 48 seconds. Another 7,989 sessions were left out because they ran on
+The local part takes about a minute. Another 7,989 sessions were left out because they ran on
 models that are neither the most used nor the newest of their family. For Claude, the scope was
 Opus 5.5 (most used) and Opus 5.6 (newest).
 

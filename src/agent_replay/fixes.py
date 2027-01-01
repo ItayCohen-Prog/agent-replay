@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 from difflib import unified_diff
 from pathlib import Path
@@ -124,7 +125,7 @@ def apply_fix(
             owners = [(personal, "home")]
         if not owners:
             # One file can have several names, such as a CLAUDE.md that links to AGENTS.md.
-            real = Path(edit.path).expanduser().resolve()
+            real = local(edit.path).resolve()
             owners = [p for p in names if p[1] == "home" and (Path.home() / p[0]).resolve() == real]
         if not owners and edit.old:
             owners = [
@@ -148,6 +149,19 @@ def apply_fix(
     return trees["files"], trees["home"]
 
 
+def local(path: str) -> Path:
+    """Expand ~ without failing on a user this machine does not have."""
+    return Path(os.path.expanduser(path))
+
+
+def read_rules(path: Path) -> str:
+    """Read an instruction file. One that is missing, locked or oddly encoded must not stop a run."""
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except (OSError, ValueError):
+        return ""
+
+
 def short_path(path: Path | str) -> str:
     home = str(Path.home())
     return "~" + str(path)[len(home) :] if str(path).startswith(home + "/") else str(path)
@@ -157,11 +171,11 @@ def render_diff(fix: Fix) -> str:
     """Show the edit against the current file, or by itself when the file is not on this machine."""
     lines = []
     for edit in fix.edits:
-        path = Path(edit.path).expanduser()
+        path = local(edit.path)
         try:
-            before = path.read_text()
+            before = read_rules(path)
             after = replace_once(before, edit)
-        except (OSError, ValueError):
+        except ValueError:
             before, after = (text + "\n" if text else "" for text in (edit.old, edit.new))
         name = short_path(path)
         lines += unified_diff(before.splitlines(True), after.splitlines(True), name, name, n=1)
@@ -172,15 +186,13 @@ def status(fix: Fix) -> str:
     """Compare a fix with the files as they are now: open, applied, or changed in another way."""
     states = set()
     for edit in fix.edits:
-        try:
-            text = " ".join(Path(edit.path).expanduser().read_text().split())
-        except (OSError, ValueError):
+        path = local(edit.path)
+        if not os.path.isfile(path):
             return "file not found"
-        old, new = (" ".join(part.split()) for part in (edit.old, edit.new))
-        if new and new in text:
-            states.add("applied")
-        else:
-            states.add("open" if old in text else "changed")
+        old, new, text = (" ".join(part.split()) for part in (edit.old, edit.new, read_rules(path)))
+        # The new wording can contain the old one. The old one can also contain the new.
+        done = new in text and (not old or old not in text or old in new)
+        states.add("applied" if done else "open" if old in text else "changed")
     return states.pop() if len(states) == 1 else "changed"
 
 

@@ -1,4 +1,6 @@
 import json
+import os
+from pathlib import Path
 
 import pytest
 from replay_corpus import GATE, PROJECT_FILE, SCOPE, ScriptedAnalyst, build, context, said
@@ -264,12 +266,49 @@ def test_a_new_rule_is_checked_against_the_whole_file_first(found, tmp_path):
     # The user applied the fix. Neither the stored answer nor a fresh one may propose it again.
     path = tmp_path / "shop/AGENTS.md"
     path.write_text(replace_once(path.read_text(), fix.edits[0]))
-    assert status(fix) == "applied" and "already contains this edit" in render_fix(fix.model_dump())
+    assert status(fix) == "applied" and "already reflects this edit" in render_fix(fix.model_dump())
     for cache in (store, None):
         analyst, done = run(cache=cache)
         assert (
             not done.fixes and not analyst.checks and "already says this" in done.rejected[0]["reason"]
         )
+
+
+def test_an_unreadable_or_odd_file_does_not_stop_the_run(tmp_path, monkeypatch):
+    shop, locked = tmp_path / "shop", tmp_path / "locked"
+    shop.mkdir()
+    (shop / "AGENTS.md").write_bytes(b"caf\xe9\n\n" + PROJECT_FILE.encode())
+    locked.mkdir()
+    (locked / "AGENTS.md").write_text(PROJECT_FILE)
+    isfile, read = os.path.isfile, Path.read_text
+
+    def refuse(path, *args, **kwargs):
+        if locked in Path(path).parents:
+            raise PermissionError(13, "Permission denied", str(path))
+        return read(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", refuse)
+    monkeypatch.setattr(
+        Path, "is_file", lambda p: refuse(p) is not None if locked in p.parents else isfile(p)
+    )
+    odd = ["/root/app/AGENTS.md", "/nobody/caf\u00e9/AGENTS.md", str(locked / "AGENTS.md")]
+    loaded = [context(shop / "AGENTS.md"), *map(context, odd)]
+    idx, local = _gate(tmp_path / "db", loaded, shop)
+    analyst = ScriptedAnalyst()
+    change = {"cause": "missing", "old": "", "new": "- When a test fails, print its log first."}
+    done = diagnose(local, idx, analyst)
+    assert [f.edits[0].path for f in done.fixes] == [short_path(shop / "AGENTS.md")]
+    analyst.answers = {GATE: {**analyst.answers[GATE], **change}}
+    assert len(diagnose(local, idx, analyst).fixes) == 1
+
+
+@pytest.mark.parametrize(
+    "path", ["C:\\\\work\\\\AGENTS.md", "~nobody-here/AGENTS.md", "AGENTS.md", "/a\0b/AGENTS.md"]
+)
+def test_paths_that_mean_nothing_here_are_skipped(path, monkeypatch, tmp_path):
+    (tmp_path / "AGENTS.md").write_text("x")
+    monkeypatch.chdir(tmp_path)
+    assert _places(path, {}) == []
 
 
 def test_a_repeated_run_without_news_asks_nothing(many, tmp_path):
