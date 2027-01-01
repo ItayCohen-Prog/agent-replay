@@ -14,8 +14,10 @@ _SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
 _WRAPPERS = {
     "command": "",
     "doas": "-C -u",
+    "coproc": "",
     "env": "-u --unset -C --chdir -S --split-string",
     "exec": "-a",
+    "flock": "-w --timeout -E --conflict-exit-code",
     "ionice": "-c -n -p",
     "nice": "-n --adjustment",
     "nohup": "",
@@ -23,9 +25,12 @@ _WRAPPERS = {
     "stdbuf": "-i -o -e",
     "sudo": "-u --user -g --group -h --host -p --prompt -C -D --chdir -T -R",
     "time": "-f --format -o --output",
+    "watch": "-n --interval",
     "timeout": "-s --signal -k --kill-after",
     "xargs": "-I -n -P -L -d -s -a -E --max-args --max-procs --delimiter --arg-file",
 }
+# A long script written as bash -c "$(cat <<'EOF' … EOF)".
+_INLINE = re.compile(r"\A\s*\$\(\s*cat\s*<<-?\s*(['\"]?)(\w+)\1\n(.*?)\n\s*\2\s*\)\s*\Z", re.S)
 _OPAQUE = {"raw_string", "ansi_c_string", "comment", "heredoc_start", "heredoc_end"}
 
 
@@ -69,8 +74,10 @@ def _unwrap(words: list[str]) -> tuple[list[str], list[str]]:
             if name == "env" and (short == "-S" or flag.startswith("--split-string")):
                 scripts.append(value or flag.partition("=")[2])
         # The grammar reads the brace in `time { … }` as an argument.
-        skip = name == "timeout" or name == "time" and rest[:1] == ["{"]
+        skip = name in {"timeout", "flock"} or name == "time" and rest[:1] == ["{"]
         words = rest[1:] if skip else rest
+        if name == "flock" and words[:1] == ["-c"]:
+            scripts, words = scripts + words[1:2], []
     return words, scripts
 
 
@@ -79,13 +86,17 @@ def _scripts(words: list[str]) -> list[str]:
     program, rest = basename(words[0]), words[1:]
     if program == "eval":
         return [" ".join(rest)]
+    if program == "trap":
+        return rest[:1] if len(rest) > 1 and rest[0] != "-" else []
+    if program in {"su", "runuser"}:
+        return [rest[i + 1] for i, w in enumerate(rest[:-1]) if w in {"-c", "--command"}]
     if program in _SHELLS:
         while rest and rest[0].startswith(("-", "+")):
             flag = rest.pop(0)
             if flag[-1] in "oO" and rest:
                 rest.pop(0)  # bash -euo pipefail
             if re.fullmatch(r"-\w*c\w*", flag):
-                return rest[:1]
+                return [_INLINE.sub(r"\3", code) for code in rest[:1]]
     return []
 
 
@@ -155,7 +166,7 @@ def simple_commands(line: str, depth: int = 0) -> list[str]:
     if depth > 4:
         return []
     root = Parser(_BASH).parse(line.encode(errors="replace")).root_node
-    nodes, functions, words_of = [], {}, {}
+    nodes, functions, words_of, variables = [], {}, {}, {}
     stack: list[tuple[Node, str]] = [(root, "")]
     while stack:
         node, owner = stack.pop()
@@ -173,8 +184,14 @@ def simple_commands(line: str, depth: int = 0) -> list[str]:
                 and "redirect" not in child.type
             ]
             nodes.append((node, owner))
+        elif node.type == "variable_assignment" and (value := node.child_by_field_name("value")):
+            variables[_text(node).partition("=")[0]] = _value(value)
         stack += [(child, owner) for child in reversed(node.children)]
     found: list[str] = []
+    for words in words_of.values():
+        # CLI="gh pr"; $CLI merge 41
+        if words and (name := re.fullmatch(r"\$\{?(\w+)\}?", words[0])) and name[1] in variables:
+            words[:1] = variables[name[1]].split() or [""]
     for node, owner in nodes:
         ran = functions[owner] if owner else found
         commands, scripts = _expand(words_of[node.id])

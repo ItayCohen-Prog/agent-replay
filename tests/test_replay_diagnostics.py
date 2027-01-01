@@ -8,9 +8,13 @@ from conftest import index_paths, write_jsonl
 
 from agent_replay.evals import extract_task
 from agent_replay.index import Index
-from agent_replay.mining import mine_index
+from agent_replay.mining import mine_index, mine_session
 from session_viewer.sources.codex import CodexSource
+from session_viewer.sources.grok_cli import GrokCliSource
+from session_viewer.sources.hermes import HermesSource
+from session_viewer.sources.opencode import OpenCodeSource
 from session_viewer.sources.t3 import T3Source
+from session_viewer.sources.vscode import VSCodeSource
 
 
 def test_silent_nonzero_exits_survive_t3_import(env):
@@ -984,3 +988,93 @@ def test_gemini_success_text_and_file_displays_are_not_failures(env):
         report = mine_index(idx)
         assert report.hit_counts == {"tool_error": 1}
         assert "Error: boom" in report.sessions[0].hits[0].evidence
+
+
+def _opencode(outcomes):
+    rows = [
+        {"rec": "session", "id": "s"},
+        {"rec": "message", "id": "m", "data": {"role": "assistant", "modelID": "x"}},
+    ]
+    for i, (kind, text) in enumerate(outcomes):
+        state = {"input": {}, "status": "error" if kind == "error" else "completed"}
+        state |= {"error": text} if kind == "error" else {"output": text, "metadata": {"exit": kind}}
+        part = {"type": "tool", "tool": "bash", "state": state}
+        rows.append({"rec": "part", "id": f"p{i}", "message_id": "m", "data": part})
+    return "opencode/main/s.jsonl", rows
+
+
+def _hermes(outcomes):
+    rows = [{"rec": "session", "id": "s"}]
+    for i, (kind, text) in enumerate(outcomes):
+        body = {"error": text} if kind == "error" else {"output": text, "exit_code": kind, "error": None}
+        rows.append({"rec": "message", "id": i, "role": "tool", "content": json.dumps(body)})
+    return "hermes/local/sessions/s.jsonl", rows
+
+
+def _grok(outcomes):
+    rows = []
+    for i, (kind, text) in enumerate(outcomes):
+        outcome = {"is_error": True} if kind == "error" else {"exit_code": kind}
+        rows.append({"type": "tool_result", "id": str(i), "content": text, **outcome})
+    return "grok-cli/p/s/chat_history.jsonl", rows
+
+
+def _vscode(outcomes):
+    parts, results = [], {}
+    for i, (kind, text) in enumerate(outcomes):
+        part = {"kind": "toolInvocationSerialized", "toolId": "run", "toolCallId": str(i)}
+        if kind == "error":
+            part["resultDetails"] = {"output": text, "isError": True}
+        else:
+            part["toolSpecificData"] = {"kind": "terminal", "terminalCommandState": {"exitCode": kind}}
+            results[str(i)] = {"content": [{"value": text}]}
+        parts.append(part)
+    request = {
+        "requestId": "r",
+        "message": {"text": "Build it."},
+        "response": parts,
+        "result": {"metadata": {"toolCallResults": results}},
+    }
+    return "vscode/w/chatSessions/s.json", [{"sessionId": "s", "requests": [request]}]
+
+
+@pytest.mark.parametrize("archive_of", [_opencode, _hermes, _grok, _vscode])
+def test_every_importer_keeps_failures_and_leaves_success_alone(env, archive_of):
+    """A dropped status makes a broken session look clean."""
+    conn, archive, tmp = env
+    outcomes = [("error", "old text not found"), (2, ""), (0, "0 problems"), ("error", "rejected")]
+    rel, rows = archive_of(outcomes)
+    write_jsonl(archive.path(rel), rows)
+    index_paths(
+        conn, archive, [OpenCodeSource(), HermesSource(), GrokCliSource(), VSCodeSource()], [rel]
+    )
+    found = [
+        r["text"] for r in conn.execute("SELECT text FROM messages WHERE kind='tool_result' ORDER BY id")
+    ]
+    assert len(found) == 4
+    assert [t.startswith(("[error]", "[exit 2]")) for t in found] == [True, True, False, True]
+    idx = Index.open(tmp / "index.db")
+    session = conn.execute("SELECT id FROM sessions").fetchone()["id"]
+    hits = [h for h in mine_session(idx, session) if h.category.value == "tool_error"]
+    assert len(hits) == 3
+
+
+def test_message_level_errors_and_interruptions_reach_the_report(env):
+    """OpenCode and VS Code store these on the message or request, outside any tool call."""
+    conn, archive, tmp = env
+    rel, rows = _opencode([])
+    rows[1]["data"]["error"] = {"name": "APIError", "data": {"message": "overloaded"}}
+    stop = {"role": "assistant", "error": {"name": "MessageAbortedError", "data": {}}}
+    rows += [{"rec": "part", "id": "p", "message_id": "m", "data": {"type": "text", "text": "So far"}}]
+    rows += [{"rec": "message", "id": "m2", "data": stop}]
+    write_jsonl(archive.path(rel), rows)
+    chat, (state,) = _vscode([])
+    asked = state["requests"][0]
+    failed = {**asked, "requestId": "r2", "result": {"errorDetails": {"message": "quota"}}}
+    state["requests"] = [{**asked, "isCanceled": True}, failed]
+    write_jsonl(archive.path(chat), [state])
+    index_paths(conn, archive, [OpenCodeSource(), VSCodeSource()], [rel, chat])
+    idx = Index.open(tmp / "index.db")
+    for session in ("opencode:s", "vscode:s"):
+        found = {h.category.value for h in mine_session(idx, session)}
+        assert {"api_error", "turn_aborted"} <= found, session

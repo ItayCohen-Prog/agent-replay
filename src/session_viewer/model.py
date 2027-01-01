@@ -258,6 +258,13 @@ def tool_status_text(text: str, status: str | None) -> str:
     return text
 
 
+def outcome_text(text: str, *records) -> str:
+    """A tool's output, marked with the exit code or failure status its client recorded."""
+    if code := tool_exit_code(*records):
+        text = f"[exit {code}]\n{text}".rstrip()
+    return tool_status_text(text, tool_failure_status(*records))
+
+
 def json_text(value, limit: int = 20_000) -> str:
     """Pretty JSON for tool inputs, truncated."""
     import orjson

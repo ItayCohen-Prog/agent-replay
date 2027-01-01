@@ -1,5 +1,6 @@
 """Guardrails: fixtures stay synthetic, and replay never writes the index."""
 
+import pytest
 from replay_index import FIXTURE_SESSIONS, write_index
 
 from agent_replay.index import Index, mask
@@ -60,3 +61,44 @@ def test_mask_before_clipping_and_search_returns_only_metadata(tmp_path):
     items = idx.search_sessions("pineapple")
     assert len(items) == 1 and "pineapple" not in str(items) and "hiddenValue" not in str(items)
     assert idx.search_sessions("Hidden mirror") == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "SECRET_KEY=canary99",
+        "STRIPE_SECRET_KEY=sk_live_canary99abcdefgh",
+        "DB_PASS=canary99",
+        "OPENAI_KEY=canary99",
+        "pass: canary99",
+        "accessToken: canary99",
+        "api key: canary99",
+        "deploy --token canary99 now",
+        "deploy --api-key=canary99",
+        "curl -u bob:canary99 https://x",
+        'sent {\\"password\\": \\"canary99\\"}',
+        '{"password": "two canary99 words"}',
+        "password: `canary99`",
+        "Cookie: session=canary99",
+    ],
+)
+def test_common_secret_names_are_masked(text):
+    assert "canary99" not in mask(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "max_tokens=4096",
+        "tokens: 5000",
+        "3 passed, 1 failed",
+        "bypass: true",
+        "primary_key=id",
+        "docker run -u 1000:1000 app",
+        "The password field is required",
+        "0b7c1a52-1f0c-4c11-9a51-aaaaaaaaaaaa",
+        "test_the_client_reads_rules_after_switching_models",
+    ],
+)
+def test_ordinary_text_survives_masking(text):
+    assert mask(text) == text

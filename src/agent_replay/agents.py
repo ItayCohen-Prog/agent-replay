@@ -176,6 +176,14 @@ class ClaudeCode:
         identity = [str(self.binary), about.st_size, about.st_mtime_ns, model, effort]
         self.fingerprint = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
 
+    def check_ready(self) -> None:
+        """Fail once with a clear message, not once per trial."""
+        try:
+            _login()
+        except ExecutionError as error:
+            raise ValueError(str(error)) from None
+        _network()
+
     def _sandbox(self, root: Path, isolated: bool) -> list[str]:
         command = ["bwrap", "--unshare-all", "--share-net", "--die-with-parent", "--new-session"]
         # pasta runs its command as root in a user namespace, where the client refuses to work.

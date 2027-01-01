@@ -276,7 +276,8 @@ def estimate(leads: list[Lead], limit: int | None = None) -> dict:
 
     def cost(part: list[Lead]) -> int:
         prompts = [_batch_prompt(part[i : i + BATCH])[0] for i in range(0, len(part), BATCH)]
-        return sum(_tokens(p) + _tokens(SYSTEM) for p in prompts) + 90 * len(part)
+        # A verdict takes about 170 tokens, and the client adds about 150 to each call.
+        return sum(_tokens(p) + _tokens(SYSTEM) + 150 for p in prompts) + 170 * len(part)
 
     scope = leads[:limit]
     return {

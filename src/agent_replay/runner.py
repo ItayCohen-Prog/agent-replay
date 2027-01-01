@@ -221,8 +221,14 @@ def run_suite(
         raise ValueError("an imported submission scores one task once")
     if any(t.home for t in tasks) and not getattr(adapter, "uses_home", False):
         raise ValueError("tasks with home files need --claude")
+    if not getattr(adapter, "records_tools", True) and any(
+        isinstance(c, CommandGrader | ToolGrader) for t in tasks for c in t.checks
+    ):
+        raise ValueError("command and tool checks need --claude or an agent that returns a trace")
     if not sandbox and any(isinstance(c, PythonGrader) for t in tasks for c in t.checks):
         raise ValueError("Python checks require a sandbox")
+    if hasattr(adapter, "check_ready"):
+        adapter.check_ready()
     if keep:
         keep.mkdir(parents=True, mode=0o700, exist_ok=True)
         if any(keep.iterdir()):

@@ -2,9 +2,10 @@ import json
 
 import pytest
 
-from agent_replay.evals import ContainsGrader, EvalTask, FileGrader, Submission
+from agent_replay.adapters import Chat
+from agent_replay.evals import CommandGrader, ContainsGrader, EvalTask, FileGrader, Submission
 from agent_replay.fixes import Edit, Fix
-from agent_replay.history import history, record
+from agent_replay.history import history, record, save_fixes, saved_fixes
 from agent_replay.runner import Trial, run_suite, summarize
 from agent_replay.taxonomy import FailureCategory as Category
 
@@ -68,6 +69,20 @@ def test_parallel_trials_keep_their_order_and_pairs():
     assert key == [(t["task_id"], t["attempt"], t["variant"], t["status"]) for t in many["trials"]]
     assert many["by_task"]["improve"] == {"baseline": "0/6", "proposed": "6/6"}
     assert run_suite([tasks[0]], Fixture(), repeat=6, fix=FIX)["comparison"]["p_value"] == 0.03125
+
+
+def test_a_run_that_cannot_be_graded_is_refused_or_ignored(tmp_path, monkeypatch):
+    acted = task("improve").model_copy(update={"checks": [CommandGrader(pattern="npm test")]})
+    chat = Chat("http://127.0.0.1:1/v1/chat/completions", "m", 1)
+    with pytest.raises(ValueError, match="command and tool checks need"):
+        run_suite([acted], chat)
+    monkeypatch.setenv("AGENT_REPLAY_HOME", str(tmp_path))
+    save_fixes([{**FIX.model_dump(), "id": FIX.id}])
+    good = run_suite([task("improve")], Fixture(), fix=FIX)
+    record(good)
+    # Every trial of this rerun times out, so it must not replace the result above.
+    record(run_suite([task("timeout")], Fixture(), fix=FIX))
+    assert saved_fixes(1)[0]["result"]["id"] == good["id"]
 
 
 def test_kept_answers_explain_a_score_and_never_overwrite(tmp_path):

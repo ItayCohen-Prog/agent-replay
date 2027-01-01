@@ -113,6 +113,8 @@ def test_overrides_and_reporting(tmp_path):
     assert "Skipped 2 sessions" in text and "--all-models" in text
     old = select_models(idx, use=["claude-opus-4-1-20250805"])
     assert [r["id"] for r in idx.visible_sessions(selection=old)] == ["s1"]
+    typo = select_models(idx, use=["opus-5-5"])
+    assert "did you mean claude-opus-5-5?" in "\n".join(typo.lines())
     every = select_models(idx, all_models=True)
     assert len(idx.visible_sessions(selection=every)) == 3 and every.sessions_excluded == 0
 

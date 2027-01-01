@@ -21,7 +21,7 @@ import re
 import orjson
 
 from ..archive import MirrorRoot
-from ..model import Msg, json_text, parse_ts, to_text
+from ..model import Msg, json_text, outcome_text, parse_ts, to_text
 from .base import HostImport, ParseJob, Source, home
 from .cursor import file_uri_path
 
@@ -119,7 +119,7 @@ def model_slug(text: str | None) -> str | None:
 class VSCodeSource(Source):
     name = SRC
     label = "VS Code Copilot"
-    parser_version = 1
+    parser_version = 2
     incremental = False  # the mutation log rewrites earlier state
 
     def mirror_roots(self) -> list[MirrorRoot]:
@@ -220,7 +220,11 @@ class VSCodeSource(Source):
                 i += 1
         flush()
         err = (req.get("result") or {}).get("errorDetails")
-        if isinstance(err, dict) and err.get("message"):
+        cancelled = (req.get("isCanceled") or (req.get("modelState") or {}).get("value") == 2
+                     or isinstance(err, dict) and err.get("code") == "canceled")
+        if cancelled:
+            job.message(sid, Msg("event", "Turn aborted", f"{rid}:error", **rbase))
+        elif isinstance(err, dict) and err.get("message"):
             job.message(sid, Msg("event", f"Error: {err['message']}", f"{rid}:error", **rbase))
 
     @staticmethod
@@ -248,6 +252,16 @@ class VSCodeSource(Source):
             text = "".join(_texts(res.get("content")))
         elif isinstance(part.get("resultDetails"), dict):
             text = to_text(part["resultDetails"].get("output") or part["resultDetails"])
+        terminal = data.get("terminalCommandState") if isinstance(data, dict) else None
+        confirmed = part.get("isConfirmed")
+        denied = confirmed is False or isinstance(confirmed, dict) and confirmed.get("type") == 0
+        text = outcome_text(
+            text,
+            part.get("resultDetails"),
+            terminal,
+            {"error": res.get("toolResultError") if isinstance(res, dict) else None},
+            {"status": "declined" if denied else None},
+        )
         if text.strip():
             job.message(sid, Msg("tool_result", text, f"{nid}:out", author_kind="tool", tool=name, **base))
 

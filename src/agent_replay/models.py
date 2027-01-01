@@ -8,6 +8,7 @@ import re
 import time
 from collections import Counter
 from dataclasses import asdict, dataclass, field
+from difflib import get_close_matches
 from pathlib import Path
 
 from .index import Index
@@ -76,6 +77,7 @@ class Choice:
     sessions: int = 0
     messages: int = 0
     last_used: str | None = None
+    similar: str | None = None
 
 
 @dataclass
@@ -113,6 +115,8 @@ class Selection:
                 if c.sessions
                 else "no sessions yet"
             )
+            if c.similar:
+                usage += f", did you mean {c.similar}?"
             rows.append(f"  {c.model} [{c.family}]  {' and '.join(c.reasons)}  ({usage})")
         if self.sessions_excluded:
             top = ", ".join(list(self.other_models)[:4])
@@ -202,6 +206,12 @@ def select_models(
     if use:
         names = list(dict.fromkeys(canonical(name) for name in use))
         selection = Selection([_choice(n, ["requested"], usage) for n in names], "requested")
+        for choice in selection.choices:
+            if not choice.sessions:
+                near = [n for n in usage if choice.model in n] or get_close_matches(
+                    choice.model, usage, 1
+                )
+                choice.similar = max(near, key=lambda n: usage[n]["weight"], default=None)
     else:
         listed = {canonical(n) for n in (available_models() if available is None else available)}
         families: dict[str, dict[str, list[str]]] = {}

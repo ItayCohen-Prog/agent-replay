@@ -62,7 +62,8 @@ def saved_fixes(limit: int = 50, *, fix_id: str | None = None, index: Path | Non
         if "runs" in tables:
             for (raw,) in db.execute("SELECT summary FROM runs ORDER BY started"):
                 run = json.loads(raw)
-                if run.get("fix"):
+                # A run where no pair was graded says nothing about the fix.
+                if run.get("fix") and all(arm["graded"] for arm in run["summary"].values()):
                     results[run["fix"]["id"]] = {
                         key: run[key] for key in ("id", "adapter", "summary", "comparison")
                     }

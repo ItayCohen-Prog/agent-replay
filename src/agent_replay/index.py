@@ -52,15 +52,34 @@ def diagnostic_text(text: str, tool: str | None) -> str:
     return (prefix.group().rstrip() + "\n" if prefix else "") + body
 
 
+# Bounded repeats keep this linear on long logs. What comes before the word does not matter.
+_SECRET_NAME = (
+    r"(?:(?:passw(?:or)?d|passphrase|passcode|secret|credential|token(?!s|iz|_count|_limit|_usage))[\w-]{0,40}"
+    r"|(?:api|access|private|signing|encryption|auth|master|service|license|ssh)[ _-]?key[\w-]{0,40}"
+    r"|(?<![a-z])(?:pass|pwd|pat)"
+    r"|(?-i:(?<![A-Za-z0-9_])[A-Z][A-Z0-9_]{0,60}_KEY))"
+)
+_VALUE = r"(?:(\\*[\"'`]).*?(?:\2|$)|[^\s,;\"'`\\]+)"
+_MASKS = (
+    (r"\bBearer\s+[^\s,;\"']+", "Bearer [redacted]"),
+    (r"\b([a-z][a-z\d+.-]{0,20}://[^\s:/@]{0,80}:)[^\s/@]+(?=@)", r"\1[redacted]"),
+    # NAME=value, name: value, "name": "value", and the same inside an escaped string.
+    (rf"(?m)({_SECRET_NAME}\\*[\"']?[ \t]*[:=]+[ \t]*){_VALUE}", r"\1[redacted]"),
+    (rf"(?m)(?<![\w-])(--?[\w-]{{0,40}}?{_SECRET_NAME}[ \t]+)(?!-){_VALUE}", r"\1[redacted]"),
+    (r"(\s(?:-u|--user)[ \t=]+[\"']?[^\s:\"']{1,80}:)(?!\d+(?:\s|$))[^\s\"']+", r"\1[redacted]"),
+    (r"(\bsshpass\s+-p\s*)\S+", r"\1[redacted]"),
+    (r"\b(?:sk|pk|rk|whsec)_(?:live|test|[a-z]+)_\w{8,}|\bwhsec_\w{8,}", "[redacted]"),
+    # Long random strings. Session IDs and commit hashes have no capitals.
+    (r"(?-i:\b(?=[\w-]*[a-z])(?=[\w-]*[A-Z])(?=(?:[\w-]*?\d){3})[\w-]{24,}\b)", "[redacted]"),
+)
+_MASKS = tuple((re.compile(pattern, re.I), new) for pattern, new in _MASKS)
+
+
 def mask(text: str | None) -> str:
     """Mask before clipping. Snippets can still contain private information."""
-    text = re.sub(r"(?i)\bBearer\s+[^\s,;]+", "Bearer [redacted]", text or "")
-    text = re.sub(r"(?i)\b([a-z][a-z\d+.-]*://[^\s:/@]*:)[^\s/@]+(?=@)", r"\1[redacted]", text)
-    text = re.sub(
-        r"""(?i)(?<![\w-])(["']?[\w-]*(?:password|token|secret|api[_-]?key)["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)""",
-        r"\1[redacted]",
-        text,
-    )
+    text = text or ""
+    for pattern, new in _MASKS:
+        text = pattern.sub(new, text)
     return redact(text)
 
 

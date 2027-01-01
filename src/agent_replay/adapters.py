@@ -73,6 +73,8 @@ Do not wrap the object in Markdown."""
 class Chat:
     """Single-turn chat/completions adapter with explicit endpoint, opt-in credentials and rates."""
 
+    records_tools = False
+
     def __init__(
         self, endpoint: str, model: str, timeout: int, rates: tuple[float, float] | None = None
     ):

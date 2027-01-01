@@ -21,9 +21,10 @@ session content appears here.
 | 27 | Checks and sandbox of the experiment itself | Writing a command's name in a file counted as running it. A trial could read the whole saved login and reach services on the host. Cursor rules were never read. A case the model skipped was stored as "nothing found". |
 | 28 | Checks again, and files nobody read | A command in backticks inside a commit message still counted as run, and `env -u CI …` hid a real one. A fix to Codex's own instruction file was replayed in a client that never reads that file, so a good fix scored zero. Three README commands failed as written. |
 | 29 | Which model is which | `gpt-oss:20b` was read as version 20, so an old local trial replaced the current GPT. One release spelled two ways counted as two models. A session that switched models counted failures of the excluded one. An API key was visible in the process list. |
+| 30 | Clients nobody had tried | OpenCode, VS Code, Hermes and Grok CLI results lost their failure status, so four broken sessions showed zero signals. `SECRET_KEY=` and `DB_PASS=` reached the analyst unmasked. |
 
 Every blocker was reproduced on synthetic data first, then fixed with a regression test. Rounds
-1 to 29 all ended in REJECT.
+1 to 30 all ended in REJECT.
 
 Reviewers worked by building small archives and running the real importer, not by reading the
 diff. That is how they found that most defects sat in the seams: between a client's file format
@@ -72,6 +73,10 @@ them each setting found.
 | First version, one free-form answer per eight groups | 5 of 6 at best, one problem missed in 3 of 3 runs | not comparable |
 | Final version, read everything, 5 runs | 6, 5, 6, 6, 6 | 138,000 to 141,000 each |
 | Final version, default stop, 5 runs | 6, 6, 6, 6, 6 | 58,000 to 60,200 each |
+
+The five default runs proposed 6, 7, 7, 6 and 6 fixes. All but two belong to one of the six problems. In one
+run, the sixth find is an edit to a neighboring rule with the same effect. We have not tested the two extra
+proposals, so count them as possible noise.
 
 The first default run produced the fixes tested below and matches the table above it. The archive then
 grew by one nightly import, to 4,401 sessions in scope and 173 groups, and the other four default runs
