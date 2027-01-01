@@ -26,7 +26,7 @@ from .evals import (
     snapshot,
 )
 from .fixes import Fix, load_fix
-from .history import history, record, saved_fixes
+from .history import history, record, save_fixes, saved_fixes
 from .index import Index
 from .mining import mine_index
 from .models import select_models
@@ -104,7 +104,7 @@ def fixes(args):
     if args.id and not found:
         raise ValueError("fix not found")
     if args.json:
-        output(found)
+        output(found[0] if args.id else found)
     else:
         print("\n".join(render_fix(item) for item in found) or "No saved fixes yet.")
 
@@ -166,6 +166,8 @@ def run(args):
     )
     if not args.no_save:
         record(result)
+        if fix and not saved_fixes(1, fix_id=fix.id):
+            save_fixes([{**fix.model_dump(), "id": fix.id}])
     if args.json:
         output(result)
     else:

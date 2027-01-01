@@ -156,6 +156,13 @@ agent-replay runs "$RUN_ID"
 
 Only the copies inside the trial change. The order of the two arms alternates. The result lists passes per task before and after, improved and regressed pairs, tokens, cost and an exact two-sided sign test over the pairs that changed. Repeats of one task are not independent evidence, so read the per-task lines before the p-value. `agent-replay fixes` and the **Fixes** tab then show the latest result beside the fix. Judge it on tasks that failed before the change. A task that passes in both arms shows only that nothing broke.
 
+If some tasks still fail, the edit is too narrow. Export it, change the wording and replay the file. The new version is saved next to the first.
+
+```sh
+agent-replay fixes "$FIX_ID" --json > fix.json
+agent-replay run "$HOME/private-evals" --claude claude-opus-5-5 --fix fix.json --repeat 5
+```
+
 Success is passes divided by graded trials. Malformed solver output and invalid candidate trees count as failed attempts. Completed chat responses retain provider-reported model and token counts even on these failures. Timeouts and harness errors are reported separately. With no graded trials success is unknown. Median latency covers completed solver calls, including sandbox startup for scripts. Per-trial elapsed time includes grading. Cost totals count known amounts only. CLI exit codes are 0 for all passing (proposed arm for comparisons), 1 for a failed check or invalid command input and 2 for runtime errors or timeouts. Argument parsing also uses 2 for usage errors.
 
 ## Isolation and private data
@@ -174,7 +181,7 @@ Success is passes divided by graded trials. Malformed solver output and invalid 
 | `search_sessions` | `{"query":"coupon","limit":5}` | Matching visible metadata, without message bodies |
 | `failure_stats` | `{"source":"codex","recent":200}` | Distinct sessions, raw hits and the models in scope |
 | `list_failures` | `{"category":"test_failure"}` | Session references with evidence and prompt sequences |
-| `suggest_fixes` | `{"usage_limit_percent":10}` or `{"dry_run":true}` | Root-cause fixes with diffs, tokens spent and the stop reason |
+| `suggest_fixes` | `{"usage_limit_percent":10}` or `{"dry_run":true}` | Root-cause fixes with their exact edits, tokens spent and the stop reason |
 | `list_fixes` | `{"limit":5}` | Saved fixes with evidence references and the latest replay result |
 | `eval_runs` | `{"limit":5}` or `{"run_id":"…"}` | Summaries or up to 50 trials of a saved run |
 

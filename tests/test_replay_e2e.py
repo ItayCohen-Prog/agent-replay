@@ -369,6 +369,20 @@ print(json.dumps({"output":answer}))
     shown = cli(tmp_path, "fixes", fix["id"])
     assert "0/2 passed before, 2/2 after" in shown and f"-{GATE}" in shown
 
+    # A fix can be exported, edited by hand and replayed from the file.
+    exported = json.loads(cli(tmp_path, "fixes", fix["id"], "--json"))
+    exported["edits"][0]["new"] = "- Ask only before a test run that writes to a shared service."
+    edited = tmp_path / "edited.json"
+    edited.write_text(json.dumps(exported))
+    again = json.loads(
+        cli(
+            tmp_path, "run", task, "--engine", os.environ["REPLAY_TEST_ENGINE"], "--agent", agent,
+            "--fix", edited, "--json",
+        )
+    )  # fmt: skip
+    assert again["comparison"]["improved"] == 1 and again["fix"]["id"] != fix["id"]
+    assert "1/1 after" in cli(tmp_path, "fixes", again["fix"]["id"])
+
 
 def test_prompt_only_imports_are_searchable_without_inventing_unanswered_turns(env):
     from agent_replay.mining import mine_session

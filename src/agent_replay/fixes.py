@@ -141,7 +141,11 @@ def render_diff(fix: Fix) -> str:
 
 
 def load_fix(path: Path) -> Fix:
-    fix = Fix.model_validate_json(read_bytes(path))
+    """Read a fix file, including one exported with fixes ID --json and edited since."""
+    data = json.loads(read_bytes(path))
+    if isinstance(data, dict):
+        data = {k: v for k, v in data.items() if k not in {"id", "created", "result", "diff"}}
+    fix = Fix.model_validate(data)
     if found := problems(fix):
         raise ValueError(f"{path} {', '.join(found)}")
     return fix
