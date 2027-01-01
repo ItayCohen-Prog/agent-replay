@@ -34,7 +34,7 @@ def canonical(model: str) -> str:
         previous = name
         name = _DATE.sub("", name)
         # These are separate releases, not settings of the base model.
-        if not re.search(r"codex-max$|^grok-.*fast$", name):
+        if not re.search(r"codex-max$|^grok-[34](?:\.1)?-fast$", name):
             name = _EFFORT.sub("", name)
     return name
 

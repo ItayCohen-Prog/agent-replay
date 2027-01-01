@@ -33,6 +33,7 @@ def index(tmp_path, *sessions):
         ("gpt-6.1-codex-high-fast", ("gpt-6.1-codex", "gpt", (6, 1))),
         ("gpt-5.1-codex-max", ("gpt-5.1-codex-max", "gpt", (5, 1))),
         ("grok-4-fast", ("grok-4-fast", "grok", (4, 0))),
+        ("grok-4.7-high-fast", ("grok-4.7", "grok", (4, 7))),
         ("o3", ("o3", "gpt", (3, 0))),
         ("gemini-3-flash-preview", ("gemini-3-flash-preview", "gemini", (3, 0))),
         ("composer-2", ("composer-2", "composer", (2, 0))),
