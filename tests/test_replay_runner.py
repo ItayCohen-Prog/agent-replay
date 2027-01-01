@@ -4,7 +4,7 @@ import pytest
 
 from agent_replay.adapters import Chat
 from agent_replay.evals import CommandGrader, ContainsGrader, EvalTask, FileGrader, Submission
-from agent_replay.fixes import Edit, Fix
+from agent_replay.fixes import Edit, Evidence, Fix
 from agent_replay.history import history, record, save_fixes, saved_fixes
 from agent_replay.runner import Trial, run_suite, summarize
 from agent_replay.taxonomy import FailureCategory as Category
@@ -83,6 +83,34 @@ def test_a_run_that_cannot_be_graded_is_refused_or_ignored(tmp_path, monkeypatch
     # Every trial of this rerun times out, so it must not replace the result above.
     record(run_suite([task("timeout")], Fixture(), fix=FIX))
     assert saved_fixes(1)[0]["result"]["id"] == good["id"]
+
+
+def test_a_reworded_fix_replaces_the_untested_one_in_the_list(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENT_REPLAY_HOME", str(tmp_path))
+
+    def save(new, *seqs, path="AGENTS.md"):
+        turns = [Evidence(session_id="s", seq=n) for n in seqs]
+        edit = Edit(path=path, old="# Rules", new=f"# Rules\n\n{new}")
+        fix = FIX.model_copy(update={"title": new, "edits": [edit], "evidence": turns})
+        save_fixes([{**fix.model_dump(), "id": fix.id}])
+        return fix
+
+    def listed():
+        return [f["title"] for f in saved_fixes()]
+
+    first = save("Ask before a deploy.", 1, 2)
+    save("Ask before a paid run.", 9)
+    save("Ask before you deploy.", 2, 3)
+    save("Ask before a deploy, elsewhere.", 2, path="other/AGENTS.md")
+    assert listed() == [
+        "Ask before a deploy, elsewhere.",
+        "Ask before you deploy.",
+        "Ask before a paid run.",
+    ]
+    assert len(saved_fixes(2)) == 2 and saved_fixes(fix_id=first.id)[0]["title"] == first.title
+    # A tested fix stays, because its result belongs to its own wording.
+    record(run_suite([task("improve")], Fixture(), fix=first))
+    assert listed()[-1] == first.title and len(listed()) == 4
 
 
 def test_kept_answers_explain_a_score_and_never_overwrite(tmp_path):

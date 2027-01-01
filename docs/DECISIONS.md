@@ -129,7 +129,7 @@ archive against six instruction problems found by hand.
 | Default, stop after 24 dry groups, 5 runs | 54 | 58,000 to 60,200 | 6 of 6 in every run |
 | Default, with rules located by their words, 3 runs | 54 to 60 | 62,900 to 67,000 | 6 of 6 in every run |
 | Default, with new rules checked against the files, 6 runs | 54 to 60 | 64,300 to 71,900 | 6, 5, 6, 6, 6 and 6 of 6 |
-| Default, without groups no edit can help, 7 runs | 54 to 60 | 66,600 to 81,500 | 6 of 6 in six runs, 5 in one |
+| Default, without groups no edit can help, 8 runs | 54 to 60 | 66,600 to 81,500 | 6 of 6 in seven runs, 5 in one |
 
 Every find came in the first 36 groups, so stopping early loses nothing here and
 reads about a third. Three changes made the difference between missing issues and finding

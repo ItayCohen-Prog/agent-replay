@@ -45,8 +45,31 @@ def save_fixes(fixes: list[dict]) -> None:
         )
 
 
+def _current(fixes: list[dict]) -> list[dict]:
+    """Leave out an untested fix when a later run wrote another for the same turns and file.
+
+    A model words the same fix differently each time, so its ID differs too. The newest comes first.
+    """
+    kept: list[dict] = []
+    seen: dict[tuple, str] = {}
+    for fix in fixes:
+        turns = {
+            (edit["path"], fix["cause"], turn["session_id"], turn["seq"])
+            for edit in fix["edits"]
+            for turn in fix["evidence"]
+        }
+        if fix["result"] or not any(seen.get(turn, fix["created"]) > fix["created"] for turn in turns):
+            kept.append(fix)
+            for turn in turns:
+                seen.setdefault(turn, fix["created"])
+    return kept
+
+
 def saved_fixes(limit: int = 50, *, fix_id: str | None = None, index: Path | None = None) -> list[dict]:
-    """Return proposed fixes with their most recent paired result, if any was recorded."""
+    """Return proposed fixes with their most recent paired result, if any was recorded.
+
+    Asked by ID, return that fix even when a later one replaced it.
+    """
     path = ledger(index)
     if not path.is_file():
         return []
@@ -55,8 +78,8 @@ def saved_fixes(limit: int = 50, *, fix_id: str | None = None, index: Path | Non
         if "fixes" not in tables:
             return []
         rows = db.execute(
-            "SELECT data, created FROM fixes WHERE ? IS NULL OR id=? ORDER BY created DESC, rowid LIMIT ?",
-            (fix_id, fix_id, limit),
+            "SELECT data, created FROM fixes WHERE ? IS NULL OR id=? ORDER BY created DESC, rowid",
+            (fix_id, fix_id),
         ).fetchall()
         results = {}
         if "runs" in tables:
@@ -68,7 +91,8 @@ def saved_fixes(limit: int = 50, *, fix_id: str | None = None, index: Path | Non
                         key: run[key] for key in ("id", "adapter", "summary", "comparison")
                     }
     found = [{**json.loads(data), "created": created} for data, created in rows]
-    return [{**fix, "result": results.get(fix["id"])} for fix in found]
+    found = [{**fix, "result": results.get(fix["id"])} for fix in found]
+    return (found if fix_id else _current(found))[:limit]
 
 
 def history(limit: int = 20, *, run_id: str | None = None, index: Path | None = None) -> list[dict]:
