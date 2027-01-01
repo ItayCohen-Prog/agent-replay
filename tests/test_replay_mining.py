@@ -1,5 +1,6 @@
 from pathlib import Path
 
+import pytest
 from replay_index import FIXTURE_SESSIONS, write_index
 
 from agent_replay.index import Index
@@ -57,6 +58,34 @@ def test_api_error_and_compaction(tmp_path):
     assert FailureCategory.API_ERROR in cats
     assert FailureCategory.CONTEXT_PRESSURE in cats
     assert FailureCategory.INCOMPLETE in cats
+
+
+@pytest.mark.parametrize(
+    ("last", "unfinished"),
+    [
+        ("/exit", False),
+        ("<command-name>/model</command-name>\n<command-args>opus</command-args>", False),
+        ("/review the cart", True),
+        ("/exitcode is wrong, fix it", True),
+    ],
+)
+def test_client_commands_need_no_answer(tmp_path, last, unfinished):
+    done = [
+        ("user", "Fix the cart."),
+        {"kind": "output", "text": "Fixed.", "final": True},
+        ("user", last),
+    ]
+    rows = [
+        {"id": "claude:a", "source": "claude-code", "messages": done},
+        {"id": "claude:b", "source": "claude-code", "messages": [done[0], ("user", last)]},
+        {"id": "claude:c", "source": "claude-code", "messages": [*done, ("user", "No, that's wrong.")]},
+    ]
+    idx = Index.open(write_index(tmp_path / "index.db", rows))
+    found = {c: {h.category: h.prompt_seq for h in mine_session(idx, f"claude:{c}")} for c in "abc"}
+    assert (FailureCategory.INCOMPLETE in found["a"]) is unfinished
+    # A prompt that was never answered stays open, and a correction belongs to the real request.
+    assert found["b"][FailureCategory.INCOMPLETE] == (1 if unfinished else 0)
+    assert found["c"][FailureCategory.USER_CORRECTION] == (2 if unfinished else 0)
 
 
 def test_hidden_sessions_are_skipped(tmp_path):

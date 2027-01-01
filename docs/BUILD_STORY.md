@@ -27,9 +27,10 @@ session content appears here.
 | 33 | A file that cannot be read | On Python 3.13, one session recorded under `/root` stopped the whole command, because the newer version our tests used locally hides that error. Applied deletions were shown as outdated, and a rule that was only to be shortened as already fixed. |
 | 34 | Words in common are not meaning in common | Two new rules about commit messages were merged into one, and after applying it the other was reported as already present. A preference learned in one project could land in the personal file, depending on folder depth. |
 | 35 | The same words, said again | A user who corrected three sessions in exactly the same words was counted once, as if the sessions were copies. The more consistent the user, the more likely the tool was to miss the preference. |
+| 36 | Paying for cases without a cure | Groups from clients that record no instructions can never lead to an edit, but the model read them first. Twenty-four of those ended the run before the one real finding. |
 
 Every blocker was reproduced on synthetic data first, then fixed with a regression test. Rounds
-1 to 35 all ended in REJECT.
+1 to 36 all ended in REJECT.
 
 Reviewers worked by building small archives and running the real importer, not by reading the
 diff. That is how they found that most defects sat in the seams: between a client's file format
@@ -81,6 +82,7 @@ them each setting found.
 | The same after round 31, default stop, 3 runs | 6, 6, 6 | 62,900 to 67,000 each |
 | The same after round 32, default stop, 3 runs | 6, 5, 6 | 64,300 to 71,900 each |
 | The same after round 34, default stop, 3 runs | 6, 6, 6 | 67,700 to 69,400 each |
+| The same after round 36, default stop, 6 runs | 6, 6, 6, 6, 6, 6 | 66,600 to 81,500 each |
 
 The five default runs proposed 6, 7, 7, 6 and 6 fixes. All but two belong to one of the six problems. In one
 run, the sixth find is an edit to a neighboring rule with the same effect. We have not tested the two extra
@@ -101,11 +103,17 @@ two extra calls per run. Those runs proposed 8, 5 and 7 fixes. One of them misse
 
 Round 34 showed that two different rules on one topic were merged because they share words. Now only
 the analyst, with an exact quote from the file, can call a rule a repeat. The next three runs proposed 7, 7 and 6
-fixes. Over all 17 default runs the count is 6 of 6 sixteen times and 5 of 6 once. Running the last one
+fixes. Running the last one
 again without new sessions cost nothing. We have not tested the proposals outside the six.
 
-Round 35 changed what counts as a copy. That split 12 more incidents out of this archive and left the number of
-groups at 186, so we did not repeat the runs.
+Round 36 showed that groups no edit can help were read first and could use up the patience of a run. On
+this archive 7 groups had no instruction file to edit, and 178 remain. The first three runs after that fix
+found all six problems for 75,400 to 81,500 tokens, but two of them proposed the phone rule twice. The
+question to the analyst asked only whether an older rule covers the new one fully, and two drafts of one rule
+each list something the other lacks. It now also asks whether a user needs both. In the next three runs,
+at 66,600 to 76,600 tokens, the phone rule came once each time, and the runs proposed 6, 7 and 7 fixes.
+
+Over all 23 default runs the count is 6 of 6 twenty-two times and 5 of 6 once.
 
 The first version did not fail because the model was weak. It was allowed to skip a case without
 saying so. Asking for a verdict on every case, in smaller batches, with the strongest evidence

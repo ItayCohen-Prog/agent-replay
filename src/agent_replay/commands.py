@@ -13,6 +13,7 @@ _SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "fish"}
 # Programs that run another program, with the options that take a separate value.
 _WRAPPERS = {
     "busybox": "",
+    "chronic": "",
     "command": "",
     "doas": "-C -u",
     "coproc": "",
@@ -36,7 +37,7 @@ _WRAPPERS = {
 _INLINE = re.compile(r"\A\s*\$\(\s*cat\s*<<-?\s*(['\"]?)(\w+)\1\n(.*?)\n\s*\2\s*\)\s*\Z", re.S)
 _VARIABLE = re.compile(r"\$\{?(\w+)\}?")
 _RUNNER = re.compile(
-    r"(?:(?:uv|poetry|pipenv|pdm|hatch|rye) run|npx|bunx|(?:npm|pnpm|yarn|bundle|mise) exec)(?: -\S+)*(?= [^-])"
+    r"(?:(?:uv|poetry|pipenv|pdm|hatch|rye) run|npx|bunx|(?:npm|pnpm|yarn|bundle|mise) exec|direnv exec \S+|op run)(?: -\S+)*(?= [^-])"
 )
 _OPAQUE = {"raw_string", "ansi_c_string", "comment", "heredoc_start", "heredoc_end"}
 

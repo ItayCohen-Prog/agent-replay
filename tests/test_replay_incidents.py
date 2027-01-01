@@ -77,7 +77,7 @@ def test_a_fork_with_new_times_is_a_copy(tmp_path):
         ("user", "That's not what I asked for. Undo it."),
     ]
     rows = [
-        {"id": f"c{n}", "source": "codex", "updated_at": 1_700_000_000.0 + 90_000 * n, "messages": turn}
+        {"id": f"c{n}", "source": "codex", "updated_at": 1_700_000_000.0 + n, "messages": turn}
         for n in range(2)
     ]
     assert [i.copies for i in run(write_index(tmp_path / "index.db", rows)).incidents] == [2]
@@ -189,6 +189,10 @@ def test_instruction_files_from_each_host():
     assert instruction_files(claude) == {"/home/u/.claude/CLAUDE.md": "# A", "/srv/p/AGENTS.md": "B"}
     codex = "# AGENTS.md instructions for /srv/p\n\n<INSTRUCTIONS>\nMine\n\n--- project-doc ---\n\nTheirs\n</INSTRUCTIONS>"
     assert instruction_files(codex) == {"~/.codex/AGENTS.md": "Mine", "/srv/p/AGENTS.md": "Theirs"}
+    template = (
+        "# AGENTS.md instructions for <dir>\n\n<INSTRUCTIONS>\nNotes on the format\n</INSTRUCTIONS>"
+    )
+    assert instruction_files(template) == {}, "text about the format is not a loaded file"
 
 
 @pytest.mark.parametrize("host", ["claude", "claude-unrendered", "cursor"])

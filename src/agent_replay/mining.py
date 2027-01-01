@@ -167,6 +167,13 @@ def _with_evidence(index, hits, category=None, limit=None):
     return result
 
 
+# The client handles these itself, so no answer follows. Custom commands do get one.
+CLIENT_COMMAND = re.compile(
+    r"\s*(?:<command-name>\s*)?/(?:clear|config|context|cost|effort|exit|fast|help|login|logout|mcp|memory|model"
+    r"|new|permissions|quit|resume|status|theme|usage)(?=\s|<|$)"
+)
+
+
 def _scan(index: Index, row) -> list[FailureHit]:
     session_id = row["id"]
     records_answers = not row["prompts_only"]
@@ -180,6 +187,8 @@ def _scan(index: Index, row) -> list[FailureHit]:
             text = diagnostic_text(text, row["tool"])
         lower = text.lower()
         if kind in ("user", "agent"):
+            if kind == "user" and CLIENT_COMMAND.match(text):
+                continue
             if not is_prompt(row):
                 prompt, answered = None, False
                 continue

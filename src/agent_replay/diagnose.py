@@ -71,6 +71,10 @@ It is covered when an agent that follows the files as written would already beha
 these situations, even if other words are used. It is not covered when an existing rule is about something \
 else, is less specific about the very point that caused the trouble, or asks for the opposite.
 
+There can also be rules proposed earlier for other complaints. Quote one of those when it grants or asks \
+the same thing as the proposal, even if one of the two lists more examples: a user needs only one of them. \
+Two rules on one topic that ask for different behavior are both needed.
+
 Return only JSON: {"covered":true,"quote":"exact words of the existing rule"} or {"covered":false,"quote":""}"""
 
 
@@ -140,10 +144,13 @@ class _Disk:
             self._found[path] = _places(path, self._projects)
         return self._found[path]
 
-    def _holds(self, path: Path, text: str) -> bool:
+    def count(self, path: Path, text: str) -> int:
         if path not in self._texts:
             self._texts[path] = read_rules(path)
-        return text in self._texts[path]
+        return self._texts[path].count(text)
+
+    def _holds(self, path: Path, text: str) -> bool:
+        return self.count(path, text) > 0
 
     def locate(self, rule: Rule) -> Path | None:
         """The file that contains this rule word for word, looking where it was recorded first."""
@@ -280,7 +287,15 @@ def current_leads(triage: Triage, index: Index) -> tuple[list[Lead], dict[str, i
         elif not kept and len(item.incidents) < 2:
             dropped["one_off_without_a_rule"] += 1
         else:
-            leads.append(Lead(item, kept[:3], *disk.home(item.incidents)))
+            home, files = disk.home(item.incidents)
+            editable = [(rule, path) for rule, path in kept if disk.count(path, rule.text) == 1]
+            if kept and blamed and not editable:
+                dropped["rule_repeated_in_file"] += 1
+            elif not editable and (not home or len(item.incidents) < 2):
+                # Neither an edit nor a new rule would have a place to go.
+                dropped["no_instruction_file"] += 1
+            else:
+                leads.append(Lead(item, editable[:3], home, files))
     leads.sort(key=lambda lead: (lead.tier, -lead.cluster.rank * (2 if lead.rules else 1)))
     return leads, dict(dropped), [short_path(path) for path, _ in lost.most_common()]
 
@@ -489,7 +504,7 @@ def _existing(
     shown = [f"# File {name}\n{mask(text)}" for name, text in texts.items()]
     if earlier:
         rules = "\n".join(mask(f.edits[0].new) for f in earlier)
-        shown.append(f"# Rules proposed earlier, count them as existing\n{rules}")
+        shown.append(f"# Rules proposed earlier\n{rules}")
     said = "\n".join(f"- {_clip(i.feedback or i.request, 300)}" for i in lead.cluster.representatives(2))
     prompt = "\n\n".join(
         [f"# Proposed rule\n{mask(fix.edits[0].new)}", f"# What users said\n{said}", *shown]
@@ -768,6 +783,8 @@ _DROPPED = {
     "tool_noise_only": "only tool errors that nobody reacted to",
     "rule_already_changed": "blame a rule that is no longer in its file",
     "rule_file_not_found": "blame a rule whose file is not on this machine",
+    "rule_repeated_in_file": "blame a rule that is in its file more than once, so no edit is safe",
+    "no_instruction_file": "have no instruction file on this machine to change",
     "one_off_without_a_rule": "happened once with no rule involved",
 }
 

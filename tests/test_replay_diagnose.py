@@ -133,8 +133,8 @@ def test_a_new_rule_never_goes_to_another_project_with_the_same_folder_name(tmp_
     for cluster in local.clusters:
         for item in cluster.incidents:
             item.signals, item.rules = {"needless_question": 1}, []
-    (lead,), _, _ = current_leads(local, idx)
-    assert lead.home is None
+    leads, dropped, _ = current_leads(local, idx)
+    assert not leads and dropped == {"no_instruction_file": 1}
 
 
 def test_estimate_sends_nothing_and_brackets_the_prompt(found):
@@ -309,6 +309,61 @@ def test_paths_that_mean_nothing_here_are_skipped(path, monkeypatch, tmp_path):
     (tmp_path / "AGENTS.md").write_text("x")
     monkeypatch.chdir(tmp_path)
     assert _places(path, {}) == []
+
+
+def test_groups_that_no_edit_can_help_cost_nothing(tmp_path, monkeypatch):
+    """They must not use up the patience that a real finding needs."""
+    from replay_index import write_index
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    shop = tmp_path / "shop/AGENTS.md"
+    shop.parent.mkdir()
+    shop.write_text(f"- Keep prices in integer cents. Never store a float.\n{SCOPE}\n\n{SCOPE}\n")
+    words = [f"{a}{b}ment" for a in "bcdfghjk" for b in ("ola", "iru", "ena", "uto")]
+    rows = []
+
+    def add(loaded, request, answer, reply):
+        rows.append(
+            {
+                "id": f"s:{len(rows)}",
+                "source": "gemini-cli",
+                "updated_at": 1_700_000_000.0 + 9000 * len(rows),
+                "project": str(shop.parent),
+                "messages": [*loaded, ("user", request), said(answer), ("user", reply)],
+            }
+        )
+
+    for n in range(2 * len(words)):
+        word = words[n // 2]
+        add(
+            [],
+            f"Do {word} part {n}.",
+            f"Should I start {word} {n}?",
+            f"Stop asking about {word}. Part {n}.",
+        )
+    # A rule that is in its file twice cannot be edited safely.
+    cites = "AGENTS.md says to search the web and compare five sources first. I did so for the"
+    add(
+        [context(shop, shop.read_text())],
+        "Pick a color.",
+        f"{cites} color.",
+        "Why did you research a color?",
+    )
+    for n in range(3):
+        rule = [context(shop, shop.read_text())]
+        add(
+            rule,
+            f"Install package {n}.",
+            f"Installed {n}.",
+            f"No, I told you to use pnpm, not npm. Package {n}.",
+        )
+    idx = Index.open(write_index(tmp_path / "index.db", rows))
+    local = triage(idx, select_models(idx, all_models=True))
+    analyst = Proposes({"pnpm": "- When you install a package, use pnpm."})
+    done = diagnose(local, idx, analyst)
+    assert done.dropped["no_instruction_file"] >= 30 and done.dropped["rule_repeated_in_file"] == 1
+    assert [f.incidents for f in done.fixes] == [3] and done.examined == 1
+    assert "have no instruction file on this machine" in render(summary(local, done))
 
 
 def test_a_repeated_run_without_news_asks_nothing(many, tmp_path):

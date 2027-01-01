@@ -22,7 +22,7 @@ from sklearn.feature_extraction.text import ENGLISH_STOP_WORDS
 from session_viewer.segmenter import is_prompt
 
 from .index import Index, model_names
-from .mining import _API, _TEST, _TOOL, _TOOL_MARKERS
+from .mining import _API, _TEST, _TOOL, _TOOL_MARKERS, CLIENT_COMMAND
 from .models import DAY, Selection
 
 # A follow-up is evidence of a problem when it corrects, rejects, repeats or escalates.
@@ -308,6 +308,8 @@ def scan_session(index: Index, session, selection: Selection) -> list[Incident]:
     turns: list[_Turn] = []
     earlier: list[str] = []
     for row in _rows(index, session["id"]):
+        if row["kind"] == "user" and CLIENT_COMMAND.match(row["text"] or ""):
+            continue
         if is_prompt(row):
             turns.append(_Turn(row, list(earlier)))
             if turns[-1].human:
@@ -342,16 +344,17 @@ def scan_session(index: Index, session, selection: Selection) -> list[Incident]:
 def _same_event(a: Incident, b: Incident) -> bool:
     """Tell a copied turn from a user who had to say the same thing again.
 
-    A copy repeats a text too long to be written twice, or the same request within two minutes. Another
-    host can wrap the request in text of its own. The caller compares the feedback.
+    A copy repeats a long answer, or the same request at nearly the same time. Another host can wrap the
+    request in text of its own. The caller compares the feedback. In a real archive, every copy with a
+    short answer was made within an hour.
     """
     answers = [_flat(i.answer[-200:]) for i in (a, b)]
     first, second = sorted((_flat(i.request) for i in (a, b)), key=len)
     if answers[0] == answers[1] and len(answers[0]) >= 80:
         return True
-    near = a.session_id != b.session_id and abs(a.when - b.when) <= 120
+    apart = abs(a.when - b.when) if a.session_id != b.session_id else math.inf
     wrapped = first[:200] in second or first[-200:] in second
-    return near and wrapped or bool(a.feedback) and len(first) >= 80 and first[:500] == second[:500]
+    return apart <= 120 and wrapped or apart <= 3600 and len(first) >= 80 and first[:500] == second[:500]
 
 
 def _flat(text: str) -> str:
@@ -379,7 +382,7 @@ _CURSOR_FILE = re.compile(
     r'<always_applied_workspace_rule name="([^"\n]+)">(.*?)</always_applied_workspace_rule>', re.S
 )
 _CODEX_FILE = re.compile(
-    r"# AGENTS\.md instructions(?: for ([^\n]+))?\s*<INSTRUCTIONS>(.*?)(?:</INSTRUCTIONS>|\Z)", re.S
+    r"# AGENTS\.md instructions(?: for ([^\n<>]+))?\s*<INSTRUCTIONS>(.*?)(?:</INSTRUCTIONS>|\Z)", re.S
 )
 
 
