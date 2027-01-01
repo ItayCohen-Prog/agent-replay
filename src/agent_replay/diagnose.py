@@ -24,7 +24,7 @@ from .adapters import Chat
 from .agents import ClaudeCode
 from .fixes import Edit, Evidence, Fix, local, problems, read_rules, render_diff, short_path, status
 from .history import ledger, save_fixes
-from .incidents import Cluster, Rule, Triage, terms, triage
+from .incidents import Cluster, Incident, Rule, Triage, triage
 from .index import Index, mask
 from .models import Selection
 from .sandbox import ExecutionError
@@ -128,6 +128,7 @@ class _Disk:
         self._projects = projects
         self._texts: dict[Path, str] = {}
         self._found: dict[str, list[Path]] = {}
+        self._personal: set[Path] = set()
         # Another session can have recorded a copy that is still there.
         self._copies: dict[str, dict[Rule, None]] = {}
         for loaded in {id(i.loaded): i.loaded for i in triage.incidents}.values():
@@ -142,7 +143,7 @@ class _Disk:
     def _holds(self, path: Path, text: str) -> bool:
         if path not in self._texts:
             self._texts[path] = read_rules(path)
-        return self._texts[path].count(text) == 1
+        return text in self._texts[path]
 
     def locate(self, rule: Rule) -> Path | None:
         """The file that contains this rule word for word, looking where it was recorded first."""
@@ -151,19 +152,48 @@ class _Disk:
                 return path
         return None
 
-    def homes(self, loaded: list[Rule]) -> set[Path]:
+    def homes(self, loaded: list[Rule]) -> list[Path]:
         """Files in effect today for the ones this session loaded, one for each recorded path."""
         told: dict[str, list[str]] = {}
         for rule in loaded:
             told.setdefault(rule.path, []).append(rule.text)
-        homes = set()
+        homes: dict[Path, None] = {}
         for path, texts in told.items():
             places = self.places(path)
             held = (p for p in places if any(self._holds(p, text) for text in texts))
             # A rewritten file is still the one in effect, but only at the recorded path.
             same = local(path).resolve()
-            homes.add(next(held, same if same in places else None))
-        return homes - {None}
+            if home := next(held, same if same in places else None):
+                homes[home] = None
+                if _is_personal(local(path)):
+                    self._personal.add(home)
+        return list(homes)
+
+    def home(self, incidents: list[Incident]) -> tuple[Path | None, list[Path]]:
+        """Choose where a new rule belongs, and list the files most of these sessions load.
+
+        What one project taught goes to that project's file, and the rest to the most shared file.
+        """
+        loaded = [(i.project, self.homes(i.loaded)) for i in incidents]
+        shared = Counter(path for _, homes in loaded for path in homes)
+        ranked = sorted(shared, key=lambda p: (-shared[p], p in self._personal, -len(p.parts), str(p)))
+        home = ranked[0] if ranked else None
+        for path in ranked:
+            if path not in self._personal:
+                folders = {project for project, homes in loaded if path in homes}
+                if all(path in homes or project in folders for project, homes in loaded):
+                    home = path
+                    break
+        usual = [p for p in ranked if p == home or 2 * shared[p] >= len(incidents)]
+        return home, usual[:6] if home in usual[:6] else [home, *usual[:5]] if home else []
+
+
+def _is_personal(path: Path) -> bool:
+    """A file such as ~/.claude/CLAUDE.md, which applies to every project."""
+    home = Path.home()
+    if "worktrees" in path.parts or not path.is_relative_to(home):
+        return False
+    return path.parent == home or path.relative_to(home).parts[0].startswith(".")
 
 
 @dataclass
@@ -250,10 +280,7 @@ def current_leads(triage: Triage, index: Index) -> tuple[list[Lead], dict[str, i
         elif not kept and len(item.incidents) < 2:
             dropped["one_off_without_a_rule"] += 1
         else:
-            shared = Counter(path for i in item.incidents for path in disk.homes(i.loaded))
-            home = max(shared, key=lambda p: (shared[p], len(p.parts)), default=None)
-            usual = [p for p, n in shared.most_common(6) if p == home or 2 * n >= len(item.incidents)]
-            leads.append(Lead(item, kept[:3], home, usual))
+            leads.append(Lead(item, kept[:3], *disk.home(item.incidents)))
     leads.sort(key=lambda lead: (lead.tier, -lead.cluster.rank * (2 if lead.rules else 1)))
     return leads, dict(dropped), [short_path(path) for path, _ in lost.most_common()]
 
@@ -355,7 +382,7 @@ def _tokens(text: str) -> int:
     return len(text) // 3 + 1
 
 
-def estimate(leads: list[Lead], limit: int | None = None) -> dict:
+def estimate(leads: list[Lead], limit: int | None = None, patience: int = PATIENCE) -> dict:
     """A rough forecast from local text. The real run stops early when findings dry up."""
 
     def cost(part: list[Lead]) -> int:
@@ -373,7 +400,7 @@ def estimate(leads: list[Lead], limit: int | None = None) -> dict:
     scope = leads[:limit]
     return {
         "cases": len(scope),
-        "minimum_tokens": cost(scope[:PATIENCE]),
+        "minimum_tokens": cost(scope[:patience]),
         "maximum_tokens": cost(scope),
     }
 
@@ -442,50 +469,73 @@ def _fix(finding: dict, lead: Lead, table: dict) -> Fix | str:
     return "; ".join(problems(fix)) or fix
 
 
-def _same_addition(a: Fix, b: Fix) -> bool:
-    """Two batches can propose the same new rule in different words."""
-    if a.cause != "missing" or b.cause != "missing" or a.edits[0].path != b.edits[0].path:
-        return False
-    x, y = terms(a.edits[0].new), terms(b.edits[0].new)
-    return len(x & y) / min(len(x), len(y)) >= 0.35
-
-
-def _existing(fix: Fix, lead: Lead, analyst: Analyst, cache: Cache, usage: Usage) -> str | None:
-    """Name the rule that already covers a proposed new one, or return None.
+def _existing(
+    fix: Fix, lead: Lead, proposed: list[Fix], analyst: Analyst, cache: Cache, usage: Usage
+) -> Fix | str | None:
+    """Return the earlier proposal or name the existing rule that already covers a new one.
 
     The analyst saw a few likely rules, so "no rule covers this" is only a guess until the files are read.
+    Two rules on one topic share words too, so only the text itself can settle it.
     """
-    new = fix.edits[0].new
+    new = _flat(fix.edits[0].new)
     texts = {short_path(path): read_rules(path) for path in lead.files}
-    flat = " ".join(new.split())
     for name, text in texts.items():
-        if flat in " ".join(text.split()):
+        if new in _flat(text):
             return f"{name} already says this"
-    shown = "\n\n".join(f"# File {name}\n{mask(text)}" for name, text in texts.items())
+    earlier = [f for f in proposed if f.cause == "missing" and f.edits[0].path in texts]
+    for other in earlier:
+        if new == _flat(other.edits[0].new):
+            return other
+    shown = [f"# File {name}\n{mask(text)}" for name, text in texts.items()]
+    if earlier:
+        rules = "\n".join(mask(f.edits[0].new) for f in earlier)
+        shown.append(f"# Rules proposed earlier, count them as existing\n{rules}")
     said = "\n".join(f"- {_clip(i.feedback or i.request, 300)}" for i in lead.cluster.representatives(2))
-    prompt = f"# Proposed rule\n{mask(new)}\n\n# What users said\n{said}\n\n{shown}"
+    prompt = "\n\n".join(
+        [f"# Proposed rule\n{mask(fix.edits[0].new)}", f"# What users said\n{said}", *shown]
+    )
     key = hashlib.sha256(f"{VERSION}\0{CHECK}\0{analyst.name}\0{prompt}".encode()).hexdigest()
-    if (known := cache.get(key)) is None:
-        for _ in range(2):
-            reply = analyst.ask(prompt, CHECK)
-            usage.add(reply)
-            try:
-                known = json.loads(reply.text[reply.text.find("{") : reply.text.rfind("}") + 1])
-            except ValueError:
-                continue
-            if isinstance(known.get("covered"), bool):
-                break
+    known = cache.get(key)
+    for _ in range(2):
+        if known is not None:
+            break
+        reply = analyst.ask(prompt, CHECK)
+        usage.add(reply)
+        try:
+            known = json.loads(reply.text[reply.text.find("{") : reply.text.rfind("}") + 1])
+            quote = _plain(str(known["quote"])) if known["covered"] else ""
+        except (ValueError, KeyError, TypeError):
             known = None
-        if known is None:
-            raise ExecutionError("no usable reply on whether a new rule already exists")
-        cache.put(key, known)
+            continue
+        # Accept "covered" only with words that are really there.
+        places = [*texts.values(), *(f.edits[0].new for f in earlier)]
+        if known["covered"] and not (quote and any(quote in _plain(mask(text)) for text in places)):
+            known = None
+    if known is None:
+        return "could not confirm that no rule covers this. Run again"
+    cache.put(key, known)
     if not known["covered"]:
         return None
-    quote = " ".join(str(known.get("quote") or "").split())
-    source = next((name for name, text in texts.items() if quote in " ".join(mask(text).split())), None)
-    if not quote or not source:
-        return "a rule in the loaded files already covers this"
-    return f'{source} already says "{_clip(quote, 200)}"'
+    quote = _plain(str(known["quote"]))
+    if same := next((f for f in earlier if quote in _plain(mask(f.edits[0].new))), None):
+        return same
+    source = next(name for name, text in texts.items() if quote in _plain(mask(text)))
+    return f'{source} already says "{_clip(str(known["quote"]), 200)}"'
+
+
+def _same_words(a: Fix, b: Fix) -> bool:
+    """Two edits of the same sentence. They cannot both be applied."""
+    x, y = a.edits[0], b.edits[0]
+    return bool(x.old and y.old) and x.path == y.path and (x.old in y.old or y.old in x.old)
+
+
+def _plain(text: str) -> str:
+    """Compare words only. A model drops bullets and bold marks when it quotes."""
+    return re.sub(r"[\W_]+", " ", text).strip().lower()
+
+
+def _flat(text: str) -> str:
+    return " ".join(text.split())
 
 
 class Cache:
@@ -527,7 +577,9 @@ def diagnose(
 ) -> Diagnosis:
     """Read clusters in rank order until new ones stop producing usable fixes."""
     leads, dropped, lost = current_leads(triage, index)
-    done = Diagnosis(leads=len(leads), dropped=dropped, lost_files=lost, estimate=estimate(leads, limit))
+    done = Diagnosis(
+        leads=len(leads), dropped=dropped, lost_files=lost, estimate=estimate(leads, limit, patience)
+    )
     if analyst is None:
         done.stopped = "estimate only"
         return done
@@ -536,7 +588,6 @@ def diagnose(
     by_rule: dict[str, Fix] = {}
     queue, barren = list(leads[:limit]), 0
     asked: set[str] = set()
-    covered: list[tuple[Fix, str]] = []
     while queue:
         if barren >= patience:
             done.stopped = f"{barren} cases in a row produced no usable fix"
@@ -549,7 +600,7 @@ def diagnose(
             # The provider rounds to whole points, so stop one point early.
             spent = 100 * (used.weekly_after - used.weekly_before)
             if spent + 1 >= usage_limit:
-                done.stopped = f"reached the usage limit of {usage_limit:g}%"
+                done.stopped = f"close to the usage limit of {usage_limit:g}%, which the provider reports in whole points"
                 break
         batch: list[tuple[Lead, str]] = []
         answers: list[tuple[Lead, dict]] = []
@@ -616,33 +667,27 @@ def diagnose(
                 done.rejected.append({"title": outcome["title"], "reason": outcome["rejected"]})
             elif "fix" in outcome:
                 fix = Fix.model_validate(outcome["fix"])
-                if outcome["rule"] in by_rule:
-                    known_fix = by_rule[outcome["rule"]]
-                    known_fix.incidents += fix.incidents
-                    known_fix.sessions += fix.sessions
-                    continue
-                same = next((f for f in done.fixes if _same_addition(f, fix)), None)
-                if same:
-                    same.incidents += fix.incidents
-                    same.sessions += fix.sessions
-                    continue
+                # Another sentence of the same rule is a fix of its own.
+                same = next((f for f in done.fixes if _same_words(f, fix)), None)
                 if fix.cause == "missing":
-                    reason = next((why for old, why in covered if _same_addition(old, fix)), None)
                     try:
-                        reason = reason or _existing(fix, lead, analyst, cache, done.usage)
+                        same = _existing(fix, lead, done.fixes, analyst, cache, done.usage)
                     except (ExecutionError, TimeoutError) as error:
                         done.stopped = f"the analyst failed: {error}"
                         done.unread += 1
                         continue
-                    if reason:
-                        covered.append((fix, reason))
-                        done.rejected.append({"title": fix.title, "reason": reason})
+                    if isinstance(same, str):
+                        done.rejected.append({"title": fix.title, "reason": same})
                         continue
+                if same:
+                    same.incidents += fix.incidents
+                    same.sessions += fix.sessions
+                    continue
                 barren = 0
                 done.fixes.append(fix)
                 done.depth_of[fix.id] = done.examined
                 if fix.cause == "instruction":
-                    by_rule[outcome["rule"]] = fix
+                    by_rule.setdefault(outcome["rule"], fix)
         progress(
             f"Read {done.examined} of {min(done.leads, limit or done.leads)} cases, "
             f"{len(done.fixes)} fixes, {done.usage.tokens:,} tokens"

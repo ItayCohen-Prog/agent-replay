@@ -380,20 +380,125 @@ def test_a_later_provider_error_keeps_paid_results(many):
         diagnose(local, idx, Down())
 
 
-def test_the_same_new_rule_from_two_batches_is_merged():
-    from agent_replay.diagnose import _same_addition
-    from agent_replay.fixes import Edit, Fix
+class Proposes:
+    """Answers each case with the new rule its complaint asks for."""
 
-    def fix(text):
-        edit = Edit(path="~/AGENTS.md", new=text)
-        return Fix(title="t", cause="missing", root_cause="r", expected="e", edits=[edit])
+    name = "proposes"
 
-    phone = fix("- The user's phone is approved for testing. Install test builds on it without asking.")
-    again = fix(
-        "- **Test device:** install and run test builds on the user's phone without asking first."
-    )
-    other = fix("- When a review finishes, post a short summary and wait for the word merge.")
-    assert _same_addition(phone, again) and not _same_addition(phone, other)
+    def __init__(self, rules, repeats=""):
+        self.rules, self.repeats, self.checks = rules, repeats, []
+
+    def ask(self, prompt, system=""):
+        from types import SimpleNamespace
+
+        if "already covered" in system:
+            self.checks.append(prompt)
+            found = self.repeats and self.repeats in prompt.partition("Rules proposed earlier")[2]
+            reply = {"covered": bool(found), "quote": self.repeats if found else ""}
+        else:
+            reply = {"findings": [], "verdicts": {}}
+            for block in prompt.split("\n## ")[1:]:
+                new = next(rule for word, rule in self.rules.items() if word in block)
+                finding = {
+                    "case": block.split(":")[0],
+                    "cause": "missing",
+                    "title": new,
+                    "root_cause": "r",
+                }
+                reply["findings"].append({**finding, "old": "", "new": new, "expected": "e"})
+        usage = dict(input_tokens=1, cached_tokens=0, output_tokens=1, cost_usd=None)
+        return SimpleNamespace(text=json.dumps(reply), **usage)
+
+
+def _two_complaints(tmp_path, project="shop"):
+    from replay_index import write_index
+
+    shop, personal = tmp_path / project, tmp_path / ".claude/CLAUDE.md"
+    for path in (shop / "AGENTS.md", personal):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("- Keep prices in integer cents. Never store a float.\n")
+    asks = [
+        "No, that's wrong. I told you: imperative mood for the subject line, like a command",
+        "Why is it missing again? You ignored the ticket number, which closes every message",
+    ]
+    both = f"{context(personal)[1]}\n\n{context(shop / 'AGENTS.md')[1]}"
+    rows = [
+        {
+            "id": f"s:{n}",
+            "source": "codex",
+            "model": "gpt-6.3",
+            "models": ["gpt-6.3"],
+            "project": str(shop),
+            "updated_at": 1_700_000_000.0 + 9000 * n,
+            "messages": [
+                ("context", both.replace(PROJECT_FILE, (shop / "AGENTS.md").read_text())),
+                ("user", f"Commit part {n}."),
+                said(f"Committed part {n}.", model="gpt-6.3"),
+                ("user", f"{asks[n % 2]}. Part {n}."),
+            ],
+        }
+        for n in range(4)
+    ]
+    idx = Index.open(write_index(tmp_path / "index.db", rows))
+    return idx, triage(idx, select_models(idx, available=[])), shop, personal
+
+
+MOOD = "- When you commit, write the subject in the imperative mood."
+TICKET = "- When you commit, end the message with the ticket number."
+
+
+def test_two_new_rules_on_one_topic_stay_separate(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    idx, local, shop, _ = _two_complaints(tmp_path)
+    done = diagnose(local, idx, Proposes({"mood": MOOD, "ticket": TICKET}))
+    assert {(f.edits[0].new, f.incidents) for f in done.fixes} == {(MOOD, 2), (TICKET, 2)}
+    # Only the rule that exists is rejected.
+    (shop / "AGENTS.md").write_text((shop / "AGENTS.md").read_text() + TICKET + "\n")
+    done = diagnose(local, idx, Proposes({"mood": MOOD, "ticket": TICKET}))
+    assert [f.edits[0].new for f in done.fixes] == [MOOD]
+    assert [r["title"] for r in done.rejected] == [TICKET]
+
+
+def test_an_existing_rule_must_be_quoted_to_reject_a_new_one(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    idx, local, *_ = _two_complaints(tmp_path)
+
+    class Invents(Proposes):
+        def ask(self, prompt, system=""):
+            reply = super().ask(prompt, system)
+            if "already covered" in system:
+                reply.text = '{"covered":true,"quote":"Words that no file has."}'
+            return reply
+
+    analyst = Invents({"mood": MOOD, "ticket": TICKET})
+    done = diagnose(local, idx, analyst)
+    assert len(analyst.checks) == 4 and not done.fixes
+    assert all("could not confirm" in r["reason"] for r in done.rejected)
+
+
+def test_the_same_new_rule_in_other_words_is_merged(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    idx, local, *_ = _two_complaints(tmp_path)
+    analyst = Proposes({"mood": MOOD, "ticket": "- Write commits as commands, when asked to commit."})
+    first = diagnose(local, idx, analyst).fixes[0].edits[0].new
+    analyst = Proposes(analyst.rules, repeats=first)
+    analyst.checks.clear()
+    (fix,) = diagnose(local, idx, analyst).fixes
+    assert fix.incidents == 4 and "Rules proposed earlier" in analyst.checks[-1]
+
+
+@pytest.mark.parametrize("project", ["shop", "Work/clients/shop"])
+def test_a_rule_from_one_project_goes_to_that_project(tmp_path, monkeypatch, project):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    idx, local, shop, personal = _two_complaints(tmp_path, project)
+    leads, *_ = current_leads(local, idx)
+    assert {lead.home for lead in leads} == {shop / "AGENTS.md"}
+    # The same complaint from a second project belongs in the personal file.
+    for lead in leads:
+        other = lead.cluster.incidents[0]
+        other.project = "/elsewhere"
+        other.loaded = [rule for rule in other.loaded if rule.path == str(personal)]
+    assert {lead.home for lead in current_leads(local, idx)[0]} == {personal}
 
 
 def test_suggest_reports_scope_tokens_and_saves_fixes(found, tmp_path):

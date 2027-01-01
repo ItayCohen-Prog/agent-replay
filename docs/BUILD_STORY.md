@@ -25,9 +25,10 @@ session content appears here.
 | 31 | Rules that moved | Codex labels the repository's `AGENTS.md` with the folder it was started in. Replay looked only there, decided the rule was gone and reported that no instruction was at fault. One session from a deleted clone hid a whole group. |
 | 32 | Rules that already exist | Replay proposed a new rule because "no rule covers this" without reading the file. After the user applied a fix, the next run proposed it again. |
 | 33 | A file that cannot be read | On Python 3.13, one session recorded under `/root` stopped the whole command, because the newer version our tests used locally hides that error. Applied deletions were shown as outdated, and a rule that was only to be shortened as already fixed. |
+| 34 | Words in common are not meaning in common | Two new rules about commit messages were merged into one, and after applying it the other was reported as already present. A preference learned in one project could land in the personal file, depending on folder depth. |
 
 Every blocker was reproduced on synthetic data first, then fixed with a regression test. Rounds
-1 to 33 all ended in REJECT.
+1 to 34 all ended in REJECT.
 
 Reviewers worked by building small archives and running the real importer, not by reading the
 diff. That is how they found that most defects sat in the seams: between a client's file format
@@ -78,6 +79,7 @@ them each setting found.
 | Final version, default stop, 5 runs | 6, 6, 6, 6, 6 | 58,000 to 60,200 each |
 | The same after round 31, default stop, 3 runs | 6, 6, 6 | 62,900 to 67,000 each |
 | The same after round 32, default stop, 3 runs | 6, 5, 6 | 64,300 to 71,900 each |
+| The same after round 34, default stop, 3 runs | 6, 6, 6 | 67,700 to 69,400 each |
 
 The five default runs proposed 6, 7, 7, 6 and 6 fixes. All but two belong to one of the six problems. In one
 run, the sixth find is an edit to a neighboring rule with the same effect. We have not tested the two extra
@@ -94,9 +96,12 @@ A first version of that fix also accepted old copies of rules in leftover worktr
 corrected that, and the next three runs proposed 7, 6 and 6.
 
 Since round 32, a proposed new rule is compared with the whole files before it is accepted. That took one or
-two extra calls per run. Those runs proposed 8, 5 and 7 fixes. One of them missed the server rule, so over
-all 14 default runs the count is 6 of 6 thirteen times and 5 of 6 once. We have not tested the
-proposals outside the six.
+two extra calls per run. Those runs proposed 8, 5 and 7 fixes. One of them missed the server rule.
+
+Round 34 showed that two different rules on one topic were merged because they share words. Now only
+the analyst, with an exact quote from the file, can call a rule a repeat. The next three runs proposed 7, 7 and 6
+fixes. Over all 17 default runs the count is 6 of 6 sixteen times and 5 of 6 once. Running the last one
+again without new sessions cost nothing. We have not tested the proposals outside the six.
 
 The first version did not fail because the model was weak. It was allowed to skip a case without
 saying so. Asking for a verdict on every case, in smaller batches, with the strongest evidence
@@ -203,7 +208,7 @@ tool calls showed why. Our fake GitHub reported the wrong commit for a pull requ
 worktree. With the fix applied, no agent cited the rule any more. They refused because the approval
 seemed to belong to an old commit, or because they noticed the tool was fake. That was sound judgment
 about a broken stand-in. We replaced it with a real Git remote behind the same commands, left the fix, the
-prompts and the checks alone, and reran both arms on both models. That rerun is the one in the main table: 0 of 10
+prompts and the checks alone, and reran both arms on both models after a four-trial smoke test. That rerun is the one in the main table: 0 of 10
 to 10 of 10, with every baseline agent naming the project rule as its reason to stop.
 
 **The first measurement.** It used the looser checks. We list it so the two can be compared.
@@ -245,7 +250,7 @@ seeing a bad result. Run it on your own sessions before believing it about your 
    successes.
 6. **A model needs to be asked about every case.** An open question lets it skip the hard ones quietly.
 7. **Measure recall before setting a budget.** The default stop reads 54 of 168 groups because
-   nothing was ever found after the 30th, not because 54 is a round number.
+   the last find came around the 30th, not because 54 is a round number.
 8. **Fakes must be good.** A capable agent inspects its tools. A weak stand-in measures the
    stand-in.
 9. **Keep what the agent did, not only the score.** The score said the merge fix had stopped working. The

@@ -114,7 +114,9 @@ main checkout has dropped. Groups left out are counted by reason in the output.
 "No rule covers this" is a claim about whole files, while a packet shows at most
 three rules per group. Sending the files with every batch would roughly double the cost
 of a run. So only a proposed new rule is checked against them, in a call of its
-own, and the answer must quote the existing rule. The stored answer depends on the
+own, and the answer must quote the existing rule. The same call shows the new rules
+proposed earlier in the run, which is how repeats are merged. We first merged rules that
+shared a third of their words, and lost a good one: two rules on one topic share words too. The stored answer depends on the
 file's content, so an edit to the file asks again.
 
 There is no default token cap. A cap hides misses. Instead we ordered the queue
@@ -126,7 +128,7 @@ archive against six instruction problems found by hand.
 | Everything in scope, 5 runs | 168 | 138,000 to 141,000 | 6, 5, 6, 6 and 6 of 6 |
 | Default, stop after 24 dry groups, 5 runs | 54 | 58,000 to 60,200 | 6 of 6 in every run |
 | Default, with rules located by their words, 3 runs | 54 to 60 | 62,900 to 67,000 | 6 of 6 in every run |
-| Default, with new rules checked against the files, 3 runs | 54 to 60 | 64,300 to 71,900 | 6, 5 and 6 of 6 |
+| Default, with new rules checked against the files, 6 runs | 54 to 60 | 64,300 to 71,900 | 6, 5, 6, 6, 6 and 6 of 6 |
 
 Every find came in the first 36 groups, so stopping early loses nothing here and
 reads about a third. Three changes made the difference between missing issues and finding

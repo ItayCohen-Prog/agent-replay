@@ -35,6 +35,9 @@ _WRAPPERS = {
 # A long script written as bash -c "$(cat <<'EOF' … EOF)".
 _INLINE = re.compile(r"\A\s*\$\(\s*cat\s*<<-?\s*(['\"]?)(\w+)\1\n(.*?)\n\s*\2\s*\)\s*\Z", re.S)
 _VARIABLE = re.compile(r"\$\{?(\w+)\}?")
+_RUNNER = re.compile(
+    r"(?:(?:uv|poetry|pipenv|pdm|hatch|rye) run|npx|bunx|(?:npm|pnpm|yarn|bundle|mise) exec)(?: -\S+)*(?= [^-])"
+)
 _OPAQUE = {"raw_string", "ansi_c_string", "comment", "heredoc_start", "heredoc_end"}
 
 
@@ -94,12 +97,15 @@ def _scripts(words: list[str]) -> list[str]:
         return rest[:1] if len(rest) > 1 and rest[0] != "-" else []
     if program in {"su", "runuser", "script"}:
         return [rest[i + 1] for i, w in enumerate(rest[:-1]) if re.fullmatch(r"-\w*c|--command", w)]
+    if program == "tmux":
+        return [word for word in rest if " " in word]
     if program in _SHELLS:
         while rest and rest[0].startswith(("-", "+")):
             flag = rest.pop(0)
             if flag[-1] in "oO" and rest:
                 rest.pop(0)  # bash -euo pipefail
             if re.fullmatch(r"-\w*c\w*", flag):
+                rest = rest[1:] if rest[:1] == ["--"] else rest
                 return [_INLINE.sub(r"\3", code) for code in rest[:1]]
     return []
 
@@ -112,6 +118,11 @@ def _expand(words: list[str]) -> tuple[list[str], list[str]]:
     words[0] = basename(words[0])
     ran = [" ".join(words)]
     scripts += _scripts(words)
+    if runner := _RUNNER.match(ran[0]):
+        # uv run pytest also runs pytest. Keep both, because a check can name either.
+        skip = len(runner[0].split())
+        more, code = _expand(words[skip:])
+        ran, scripts = ran + more, scripts + code
     for i, word in enumerate(words):
         if words[0] == "find" and word in {"-exec", "-execdir", "-ok", "-okdir"}:
             inner = words[i + 1 :]
