@@ -42,7 +42,8 @@ host shows a notice where another shows the request. Round 38 rejected the first
 up: its new test passed only where Claude Code is installed, and a narrower filter let the client's own
 notes through as instructions when its config folder has another name. Using the installed version a
 second time showed one more: each run words a fix a little differently, so the list held 13 entries for 7
-problems. The list now shows the newest wording.
+problems. The list now shows the newest wording and names the earlier ones. Round 40 rejected the first
+version of that, which hid a different fix when both came from one turn.
 
 Reviewers worked by building small archives and running the real importer, not by reading the
 diff. That is how they found that most defects sat in the seams: between a client's file format
@@ -95,7 +96,7 @@ them each setting found.
 | The same after round 32, default stop, 3 runs | 6, 5, 6 | 64,300 to 71,900 each |
 | The same after round 34, default stop, 3 runs | 6, 6, 6 | 67,700 to 69,400 each |
 | The same after round 36, default stop, 6 runs | 6, 6, 6, 6, 6, 6 | 66,600 to 81,500 each |
-| The merged version, installed, default stop, 2 runs | 5, 6 | 74,800 and 75,100 |
+| The merged version, installed, default stop, 2 runs | 5, 6 | 75,139 and 74,837 |
 
 The five default runs proposed 6, 7, 7, 6 and 6 fixes. All but two belong to one of the six problems. In one
 run, the sixth find is an edit to a neighboring rule with the same effect. We have not tested the two extra
@@ -127,7 +128,8 @@ each list something the other lacks. It now also asks whether a user needs both.
 at 66,600 to 76,600 tokens, the phone rule came once each time, and the runs proposed 6, 7 and 7 fixes.
 
 The first run of the installed version missed one of the six, an edit backed by a single incident. The
-second found all six. Over all 25 default runs the count is 6 of 6 twenty-three times and 5 of 6 twice.
+second found all six. Over all 25 default runs, including the three discarded ones of round 31, the count
+is 6 of 6 twenty-three times and 5 of 6 twice.
 
 The first version did not fail because the model was weak. It was allowed to skip a case without
 saying so. Asking for a verdict on every case, in smaller batches, with the strongest evidence

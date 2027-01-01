@@ -2,11 +2,14 @@
 
 import json
 import os
+import re
 import sqlite3
 from contextlib import closing
 from datetime import UTC, datetime
+from itertools import groupby
 from pathlib import Path
 
+from .fixes import Fix, status
 from .index import default_db_path
 
 
@@ -45,24 +48,48 @@ def save_fixes(fixes: list[dict]) -> None:
         )
 
 
-def _current(fixes: list[dict]) -> list[dict]:
-    """Leave out an untested fix when a later run wrote another for the same turns and file.
+def _likeness(new: dict, old: dict) -> float:
+    """How well a fix matches one from an earlier run. Zero means that they are different fixes."""
+    shared = {(e["session_id"], e["seq"]) for e in new["evidence"]} & {
+        (e["session_id"], e["seq"]) for e in old["evidence"]
+    }
+    a, b = new["edits"][0], old["edits"][0]
+    # Two edits of different sentences are two fixes, even in one rule.
+    apart = a["old"] not in b["old"] and b["old"] not in a["old"]
+    if not shared or new["cause"] != old["cause"] or a["path"] != b["path"] or apart:
+        return 0
+    x, y = (set(re.findall(r"\w+", f"{f['title']} {f['edits'][0]['new']}".lower())) for f in (new, old))
+    return (1 + len(x & y)) / (1 + len(x | y))
 
-    A model words the same fix differently each time, so its ID differs too. The newest comes first.
+
+def _current(fixes: list[dict]) -> list[dict]:
+    """Fold an untested fix into the one that a later run wrote for the same problem.
+
+    A model words the same fix differently each time, so its ID differs too. One fix stands for at most one
+    of an earlier run, because that run already told its own fixes apart. `replaces` names the older IDs.
     """
     kept: list[dict] = []
-    seen: dict[tuple, str] = {}
-    for fix in fixes:
-        turns = {
-            (edit["path"], fix["cause"], turn["session_id"], turn["seq"])
-            for edit in fix["edits"]
-            for turn in fix["evidence"]
-        }
-        if fix["result"] or not any(seen.get(turn, fix["created"]) > fix["created"] for turn in turns):
-            kept.append(fix)
-            for turn in turns:
-                seen.setdefault(turn, fix["created"])
+    for _, run in groupby(fixes, key=lambda f: f["created"]):
+        older = list(run)
+        pairs = [
+            (_likeness(new, old), n, o)
+            for o, old in enumerate(older)
+            if not old["result"] and status(Fix.model_validate(_fields(old))) != "applied"
+            for n, new in enumerate(kept)
+        ]
+        folded: set[int] = set()
+        taken: set[int] = set()
+        for score, n, o in sorted(pairs, key=lambda pair: -pair[0]):
+            if score and n not in taken and o not in folded:
+                taken.add(n)
+                folded.add(o)
+                kept[n]["replaces"].append(older[o]["id"])
+        kept += [{**old, "replaces": []} for o, old in enumerate(older) if o not in folded]
     return kept
+
+
+def _fields(item: dict) -> dict:
+    return {k: v for k, v in item.items() if k in Fix.model_fields}
 
 
 def saved_fixes(limit: int = 50, *, fix_id: str | None = None, index: Path | None = None) -> list[dict]:

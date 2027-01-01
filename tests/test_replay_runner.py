@@ -85,32 +85,51 @@ def test_a_run_that_cannot_be_graded_is_refused_or_ignored(tmp_path, monkeypatch
     assert saved_fixes(1)[0]["result"]["id"] == good["id"]
 
 
-def test_a_reworded_fix_replaces_the_untested_one_in_the_list(tmp_path, monkeypatch):
+def test_a_reworded_fix_is_listed_once(tmp_path, monkeypatch):
     monkeypatch.setenv("AGENT_REPLAY_HOME", str(tmp_path))
+    rules = tmp_path / "AGENTS.md"
+    rules.write_text("- Ask before a deploy.\n- Name five sources.\n")
+    ask, name = "- Ask before a deploy.", "- Name five sources."
 
-    def save(new, *seqs, path="AGENTS.md"):
+    def fix(new, *seqs, old="", path=rules, title="Change a rule"):
         turns = [Evidence(session_id="s", seq=n) for n in seqs]
-        edit = Edit(path=path, old="# Rules", new=f"# Rules\n\n{new}")
-        fix = FIX.model_copy(update={"title": new, "edits": [edit], "evidence": turns})
-        save_fixes([{**fix.model_dump(), "id": fix.id}])
-        return fix
+        made = FIX.model_copy(
+            update={
+                "title": title,
+                "cause": "instruction" if old else "missing",
+                "edits": [Edit(path=str(path), old=old, new=new)],
+                "evidence": turns,
+            }
+        )
+        return {**made.model_dump(), "id": made.id}
 
     def listed():
-        return [f["title"] for f in saved_fixes()]
+        return {f["edits"][0]["new"]: f["replaces"] for f in saved_fixes()}
 
-    first = save("Ask before a deploy.", 1, 2)
-    save("Ask before a paid run.", 9)
-    save("Ask before you deploy.", 2, 3)
-    save("Ask before a deploy, elsewhere.", 2, path="other/AGENTS.md")
-    assert listed() == [
-        "Ask before a deploy, elsewhere.",
-        "Ask before you deploy.",
-        "Ask before a paid run.",
-    ]
-    assert len(saved_fixes(2)) == 2 and saved_fixes(fix_id=first.id)[0]["title"] == first.title
-    # A tested fix stays, because its result belongs to its own wording.
-    record(run_suite([task("improve")], Fixture(), fix=first))
-    assert listed()[-1] == first.title and len(listed()) == 4
+    deploy = fix("- Deploy when asked to.", 1, 2, old=ask)
+    sources = fix("- Name a source for outside facts.", 3, 4, old=name)
+    mood = fix("- Write commit subjects in the imperative mood.", 5, 6)
+    ticket = fix("- End commit messages with the ticket number.", 7, 8)
+    save_fixes([deploy, sources, mood, ticket])
+    # Later evidence can merge the groups, so one new fix shares turns with several older ones.
+    save_fixes(
+        [
+            fix("- A request to ship covers the deploy.", 1, 2, 3, old=ask),
+            fix("- Use the imperative mood for commit subjects.", 5, 6, 7, 8),
+            fix("- Deploy when asked to, elsewhere.", 1, old=ask, path=tmp_path / "other/AGENTS.md"),
+        ]
+    )
+    assert listed() == {
+        "- A request to ship covers the deploy.": [deploy["id"]],
+        "- Use the imperative mood for commit subjects.": [mood["id"]],
+        "- Deploy when asked to, elsewhere.": [],
+        sources["edits"][0]["new"]: [],
+        ticket["edits"][0]["new"]: [],
+    }
+    assert len(saved_fixes(2)) == 2 and saved_fixes(fix_id=deploy["id"])[0]["title"] == deploy["title"]
+    # A fix the user already applied stays, whatever a later run proposes.
+    rules.write_text("- Deploy when asked to.\n- Name five sources.\n")
+    assert deploy["edits"][0]["new"] in listed()
 
 
 def test_kept_answers_explain_a_score_and_never_overwrite(tmp_path):
