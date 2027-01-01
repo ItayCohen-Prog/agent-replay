@@ -12,6 +12,7 @@ from agent_replay.diagnose import (
     _places,
     current_leads,
     diagnose,
+    make_analyst,
     render,
     render_fix,
     suggest,
@@ -243,6 +244,30 @@ def test_unusable_findings_are_explained(found, change, reason, monkeypatch):
         assert len(done.fixes) == 1
 
 
+def test_packet_labels_do_not_reach_the_reader(found, monkeypatch):
+    idx, local = found
+    analyst = ScriptedAnalyst()
+    said = {
+        "title": "Shorten rule R1",
+        "root_cause": "R1 asks again. R2 is fine. R77 too.",
+        "rule": "R1",
+    }
+    monkeypatch.setattr(analyst, "answers", {GATE: {**analyst.answers[GATE], **said}})
+    (fix,) = diagnose(local, idx, analyst).fixes
+    assert fix.title == "Shorten this rule"
+    assert fix.root_cause.startswith("This rule asks again. ") and fix.root_cause.endswith(
+        "fine. R77 too."
+    )
+    assert "R2" not in fix.root_cause
+
+
+def test_the_reader_does_not_depend_on_the_models_being_read(found):
+    idx, _ = found
+    usual = make_analyst("claude", None, select_models(idx, available=[])).name
+    for other in (select_models(idx, all_models=True), select_models(idx, use=["gpt-6.3"])):
+        assert make_analyst("claude", None, other, index=idx).name == usual != "claude-code/opus"
+
+
 def test_a_new_rule_is_checked_against_the_whole_file_first(found, tmp_path):
     idx, local = found
     new = "- When a test fails, print its log first."
@@ -363,7 +388,7 @@ def test_groups_that_no_edit_can_help_cost_nothing(tmp_path, monkeypatch):
     done = diagnose(local, idx, analyst)
     assert done.dropped["no_instruction_file"] >= 30 and done.dropped["rule_repeated_in_file"] == 1
     assert [f.incidents for f in done.fixes] == [3] and done.examined == 1
-    assert "have no instruction file on this machine" in render(summary(local, done))
+    assert "name no instruction file" in render(summary(local, done))
 
 
 def test_a_repeated_run_without_news_asks_nothing(many, tmp_path):

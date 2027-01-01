@@ -26,7 +26,7 @@ from .fixes import Edit, Evidence, Fix, local, problems, read_rules, render_diff
 from .history import ledger, save_fixes
 from .incidents import Cluster, Incident, Rule, Triage, triage
 from .index import Index, mask
-from .models import Selection
+from .models import Selection, select_models
 from .sandbox import ExecutionError
 
 VERSION = 2
@@ -457,13 +457,35 @@ def _fix(finding: dict, lead: Lead, table: dict) -> Fix | str:
     evidence = [
         Evidence(session_id=i.session_id, seq=i.prompt_seq) for i in lead.cluster.representatives(5)
     ]
+    cited = finding.get("rule") if cause == "instruction" else None
+    # R2 can also be a product the user talks about.
+    spoken = " ".join(
+        [r.text for r, _ in table.values()]
+        + [f"{i.request} {i.answer} {i.feedback}" for i in lead.cluster.incidents]
+    )
+
+    def prose(value) -> str:
+        """R1 is a label from the packet and means nothing to the reader."""
+
+        def name(mark: re.Match) -> str:
+            if mark["label"] not in table or mark["label"] in spoken:
+                return mark[0]
+            said = (
+                "this rule"
+                if mark["label"] == cited
+                else f'the rule "{_clip(table[mark["label"]][0].text, 60)}"'
+            )
+            return said[0].upper() + said[1:] if mark.start() == 0 else said
+
+        return re.sub(r"\b(?:(?:the )?rule )?(?P<label>R\d+)\b", name, str(value), flags=re.I)
+
     try:
         fix = Fix(
-            title=str(finding["title"])[:200],
+            title=prose(finding["title"])[:200],
             cause=cause,
-            root_cause=str(finding["root_cause"])[:2000],
-            expected=str(finding["expected"])[:1000],
-            guard=str(finding.get("guard") or "")[:1000],
+            root_cause=prose(finding["root_cause"])[:2000],
+            expected=prose(finding["expected"])[:1000],
+            guard=prose(finding.get("guard") or "")[:1000],
             edits=[
                 Edit(
                     path=short_path(path),
@@ -744,9 +766,14 @@ def summary(triage: Triage, done: Diagnosis) -> dict:
     }
 
 
-def make_analyst(target: str, model: str | None, selection: Selection, rates=None) -> Analyst:
+def make_analyst(
+    target: str, model: str | None, selection: Selection, rates=None, index: Index | None = None
+) -> Analyst:
     """Default to the user's most used Claude model, which already knows their setup."""
     if target == "claude":
+        if not model and selection.mode != "default" and index:
+            # Which sessions to read says nothing about who should read them.
+            selection = select_models(index)
         used = next((c.model for c in selection.choices if c.family == "claude" and c.sessions), None)
         return ClaudeAnalyst(model or used or "opus")
     if not model:
@@ -784,7 +811,7 @@ _DROPPED = {
     "rule_already_changed": "blame a rule that is no longer in its file",
     "rule_file_not_found": "blame a rule whose file is not on this machine",
     "rule_repeated_in_file": "blame a rule that is in its file more than once, so no edit is safe",
-    "no_instruction_file": "have no instruction file on this machine to change",
+    "no_instruction_file": "come from sessions that name no instruction file to change",
     "one_off_without_a_rule": "happened once with no rule involved",
 }
 
@@ -851,13 +878,17 @@ def preview_fix(item: dict) -> dict:
     return {**with_status(item), "diff": render_diff(saved_fix(item))}
 
 
+def _count(n: int, noun: str) -> str:
+    return f"{n:,} {noun}{'' if n == 1 else 's'}"
+
+
 def render_fix(item: dict) -> str:
     fix = saved_fix(item)
     seen = ", ".join(f"{e.session_id} #{e.seq}" for e in fix.evidence[:3])
     lines = [
         f"{fix.id}  {fix.title}",
         f"  Cause: {fix.root_cause}",
-        f"  Seen in {fix.incidents} incidents, {fix.sessions} sessions: {seen}",
+        f"  Seen in {_count(fix.incidents, 'incident')}, {_count(fix.sessions, 'session')}: {seen}",
         f"  Expect: {fix.expected}",
     ]
     if fix.guard:

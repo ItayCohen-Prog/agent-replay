@@ -344,6 +344,9 @@ def test_changed_files_never_follow_links(tmp_path):
     (tmp_path / "node_modules").mkdir()
     (tmp_path / "node_modules/x.js").write_text("skip")
     assert agents.read_changes(tmp_path, {"kept.txt": "same"}) == {"new.txt": "new"}
+    (tmp_path / "project").symlink_to(tmp_path / "node_modules")
+    with pytest.raises(agents.ExecutionError, match="replaced its project folder"):
+        agents.read_changes(tmp_path / "project", {})
 
 
 def test_login_and_binary_checks(tmp_path, monkeypatch):

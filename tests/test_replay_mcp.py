@@ -214,7 +214,7 @@ def test_a_slow_diagnosis_is_collected_by_a_second_call(tmp_path, monkeypatch):
             return super().ask(prompt)
 
     started = []
-    monkeypatch.setattr(mcp_server, "make_analyst", lambda *_: started.append(1) or Slow())
+    monkeypatch.setattr(mcp_server, "make_analyst", lambda *_, **__: started.append(1) or Slow())
 
     async def check():
         server = mcp_server.build_server(analyst="claude")

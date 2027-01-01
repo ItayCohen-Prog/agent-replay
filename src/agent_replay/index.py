@@ -60,14 +60,16 @@ _SECRET_NAME = (
     r"|(?-i:(?<![A-Za-z0-9_])[A-Z][A-Z0-9_]{0,60}_KEY))"
 )
 _VALUE = r"(?:(\\*[\"'`]).*?(?:\2|$)|[^\s,;\"'`\\]+)"
+# "API key: never print it" is an instruction about a secret, not a secret.
+_RULE = r"(?!(?:never|always|do not|don't|must|only|ask) +[a-z]+\b)"
 _MASKS = (
     (r"\bBearer\s+[^\s,;\"']+", "Bearer [redacted]"),
     (r"\b([a-z][a-z\d+.-]{0,20}://[^\s:/@]{0,80}:)[^\s/@]+(?=@)", r"\1[redacted]"),
     # NAME=value, name: value, "name": "value", and the same inside an escaped string.
-    (rf"(?m)({_SECRET_NAME}\\*[\"']?[ \t]*[:=]+>?[ \t]*){_VALUE}", r"\1[redacted]"),
-    # "the token is abc123" and "auth_token abc123"
+    (rf"(?m)({_SECRET_NAME}\\*[\"']?[ \t]*[:=]+>?[ \t]*){_RULE}{_VALUE}", r"\1[redacted]"),
+    # "the token is abc123", "the password for prod is abc123" and "auth_token abc123"
     (
-        rf"({_SECRET_NAME}[ \t]+(?:(?:is|was)[ \t]+)?[\"'`]?)(?=[^\s\d]*\d)(?=[^\sa-z]*[a-z])[\w+/=.-]{{6,}}",
+        rf"({_SECRET_NAME}[ \t]+(?:(?:(?:for|on|of|to)[ \t]+(?:[\w.-]{{1,60}}[ \t]+){{1,3}})?(?:is|was)[ \t]+)?[\"'`]?)(?=[^\s\d]*\d)(?=[^\sa-z]*[a-z])[\w+/=.-]{{6,}}",
         r"\1[redacted]",
     ),
     (rf"(?m)(?<![\w-])(--?[\w-]{{0,40}}?{_SECRET_NAME}[ \t]+)(?!-){_VALUE}", r"\1[redacted]"),

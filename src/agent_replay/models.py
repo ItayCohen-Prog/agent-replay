@@ -110,12 +110,9 @@ class Selection:
             return ["Models: all" + (" (the index names none)" if self.mode == "unlabelled" else "")]
         rows = [f"Models in scope ({self.mode}):"]
         for c in self.choices:
+            sessions = f"{c.sessions} session{'' if c.sessions == 1 else 's'}"
             volume = f"{c.messages} messages" if c.messages else "after a switch"
-            usage = (
-                f"{c.sessions} sessions, {volume}, last used {c.last_used}"
-                if c.sessions
-                else "no sessions yet"
-            )
+            usage = f"{sessions}, {volume}, last used {c.last_used}" if c.sessions else "no sessions yet"
             if c.similar:
                 usage += f", did you mean {c.similar}?"
             rows.append(f"  {c.model} [{c.family}]  {' and '.join(c.reasons)}  ({usage})")

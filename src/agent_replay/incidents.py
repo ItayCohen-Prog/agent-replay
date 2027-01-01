@@ -344,16 +344,17 @@ def scan_session(index: Index, session, selection: Selection) -> list[Incident]:
 def _same_event(a: Incident, b: Incident) -> bool:
     """Tell a copied turn from a user who had to say the same thing again.
 
-    A copy repeats a long answer, or the same request at nearly the same time. Another host can wrap the
-    request in text of its own. The caller compares the feedback. In a real archive, every copy with a
-    short answer was made within an hour.
+    Two of three must match: the request, a long answer and the time. Another host can wrap the request in
+    text of its own, or put a notice in its place. The caller compares the feedback. In a real archive,
+    every copy with a short answer was made within an hour.
     """
     answers = [_flat(i.answer[-200:]) for i in (a, b)]
     first, second = sorted((_flat(i.request) for i in (a, b)), key=len)
-    if answers[0] == answers[1] and len(answers[0]) >= 80:
-        return True
-    apart = abs(a.when - b.when) if a.session_id != b.session_id else math.inf
     wrapped = first[:200] in second or first[-200:] in second
+    apart = abs(a.when - b.when) if a.session_id != b.session_id else math.inf
+    # An agent can close every answer with the same line, so the answer alone proves nothing.
+    if answers[0] == answers[1] and len(answers[0]) >= 80 and (wrapped or apart < 3600):
+        return True
     return apart <= 120 and wrapped or apart <= 3600 and len(first) >= 80 and first[:500] == second[:500]
 
 
@@ -393,7 +394,8 @@ def instruction_files(context: str) -> dict[str, str]:
     for i, mark in enumerate(marks):
         body = context[mark.end() : marks[i + 1].start() if i + 1 < len(marks) else len(context)]
         path = mark.group(1) or mark.group(2)
-        if "/memory/" not in path:
+        # Claude Code lists its own notes the same way. They are not instructions the user wrote.
+        if not re.search(r"/\.claude/.*/memory/", path):
             files[path] = body.partition("</system-reminder>")[0].strip()
     for mark in _CODEX_FILE.finditer(context):
         directory = (mark.group(1) or "").strip()
