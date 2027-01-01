@@ -54,15 +54,23 @@ def _unwrap(words: list[str]) -> tuple[list[str], list[str]]:
         valued, rest = _WRAPPERS[name].split(), words[1:]
         if name == "command" and rest and re.fullmatch(r"-\w*[vV]\w*", rest[0]):
             break  # command -v only looks a program up.
-        while rest and (rest[0].startswith("-") or name == "env" and re.match(r"\w+=", rest[0])):
+        while rest and (
+            rest[0].startswith("-") or name in {"env", "sudo"} and re.match(r"\w+=", rest[0])
+        ):
             flag = rest.pop(0)
-            if flag in valued and rest:
-                value = rest.pop(0)
-                if name == "env" and flag in {"-S", "--split-string"}:
-                    scripts.append(value)
-            elif flag == "--":
+            if flag == "--":
                 break
-        words = rest[1:] if name == "timeout" else rest
+            # Short options can be joined (sudo -nu me) or hold their value (env -S"npm test").
+            short = next((f"-{c}" for c in flag[1:] if f"-{c}" in valued), "")
+            short = "" if flag.startswith("--") else short
+            value = flag.partition(short[1:])[2] if short else ""
+            if not value and rest and (short or flag in valued):
+                value = rest.pop(0)
+            if name == "env" and (short == "-S" or flag.startswith("--split-string")):
+                scripts.append(value or flag.partition("=")[2])
+        # The grammar reads the brace in `time { … }` as an argument.
+        skip = name == "timeout" or name == "time" and rest[:1] == ["{"]
+        words = rest[1:] if skip else rest
     return words, scripts
 
 
@@ -74,11 +82,28 @@ def _scripts(words: list[str]) -> list[str]:
     if program in _SHELLS:
         while rest and rest[0].startswith(("-", "+")):
             flag = rest.pop(0)
-            if flag.endswith("o") and rest:
+            if flag[-1] in "oO" and rest:
                 rest.pop(0)  # bash -euo pipefail
             if re.fullmatch(r"-\w*c\w*", flag):
                 return rest[:1]
     return []
+
+
+def _expand(words: list[str]) -> tuple[list[str], list[str]]:
+    """The commands that one list of words runs, and the shell code it passes on."""
+    words, scripts = _unwrap(words)
+    if not words:
+        return [], scripts
+    words[0] = basename(words[0])
+    ran = [" ".join(words)]
+    scripts += _scripts(words)
+    for i, word in enumerate(words):
+        if words[0] == "find" and word in {"-exec", "-execdir", "-ok", "-okdir"}:
+            inner = words[i + 1 :]
+            ends = [inner.index(end) for end in (";", "+") if end in inner]
+            more, code = _expand(inner[: min(ends)] if ends else inner)
+            ran, scripts = ran + more, scripts + code
+    return ran, scripts
 
 
 def _reads_stdin(words: list[str]) -> bool:
@@ -151,19 +176,11 @@ def simple_commands(line: str, depth: int = 0) -> list[str]:
         stack += [(child, owner) for child in reversed(node.children)]
     found: list[str] = []
     for node, owner in nodes:
-        words, scripts = _unwrap(words_of[node.id])
         ran = functions[owner] if owner else found
-        if words:
-            words[0] = basename(words[0])
-            ran.append(" ".join(words))
-            scripts += _scripts(words)
-            if _reads_stdin(words):
-                scripts += _stdin(node, words_of)
-            for i, word in enumerate(words):
-                if words[0] == "find" and word in {"-exec", "-execdir", "-ok"}:
-                    inner = words[i + 1 :]
-                    ends = [inner.index(end) for end in (";", "+") if end in inner]
-                    ran.append(" ".join(inner[: min(ends)] if ends else inner))
+        commands, scripts = _expand(words_of[node.id])
+        ran += commands
+        if commands and _reads_stdin(_unwrap(words_of[node.id])[0]):
+            scripts += _stdin(node, words_of)
         for script in scripts:
             ran += simple_commands(script, depth + 1)
     pending = list(functions)

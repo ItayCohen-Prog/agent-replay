@@ -69,13 +69,16 @@ def replay_router(db_path: Path) -> APIRouter:
         session_id: str,
         response: Response,
         category: FailureCategory | None = None,
+        model: ModelNames = None,
+        all_models: bool = False,
         offset: int = Query(0, ge=0),
         limit: int = Query(12, ge=1, le=50),
     ):
         response.headers["Cache-Control"] = "no-store"
         with closing(open_index()) as idx:
             try:
-                return session_page(idx, cache, session_id, category, offset, limit)
+                scope = select_models(idx, use=model, all_models=all_models)
+                return session_page(idx, cache, session_id, category, offset, limit, scope)
             except KeyError:
                 raise HTTPException(404, "Session unavailable") from None
 

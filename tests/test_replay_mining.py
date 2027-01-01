@@ -3,7 +3,9 @@ from pathlib import Path
 from replay_index import FIXTURE_SESSIONS, write_index
 
 from agent_replay.index import Index
-from agent_replay.mining import mine_index, mine_session
+from agent_replay.mining import SignalCache, mine_index, mine_session, session_page
+from agent_replay.models import select_models
+from agent_replay.report import render_report
 from agent_replay.taxonomy import FailureCategory
 
 
@@ -191,3 +193,27 @@ def test_archive_path_is_a_literal_path_even_with_sqlite_uri_characters(tmp_path
             assert idx.conn.execute("PRAGMA query_only").fetchone()[0] == 1
             assert Path(idx.conn.execute("PRAGMA database_list").fetchone()[2]) == db
         assert not (tmp_path / "review").exists()
+
+
+def test_only_turns_of_models_in_scope_are_counted(tmp_path):
+    """A session that switched models also holds turns of a model the report left out."""
+    answer = {"kind": "output", "text": "Done.", "final": True}
+    messages = [
+        ("user", "Fix the test."),
+        ("tool_result", "3 failed, 1 passed"),
+        {**answer, "model": "claude-opus-4-1"},
+        ("user", "Fix the build."),
+        ("tool_result", "2 failed, 1 passed"),
+        {**answer, "model": "claude-opus-5-5"},
+    ]
+    row = {"source": "claude", "model": "claude-opus-5-5", "messages": messages}
+    mixed = {**row, "id": "mixed", "models": ["claude-opus-4-1", "claude-opus-5-5"]}
+    idx = Index.open(write_index(tmp_path / "index.db", [mixed]))
+    scope = select_models(idx, available=[])
+    report = mine_index(idx, selection=scope)
+    assert [(h.seq, h.model) for h in report.sessions[0].hits] == [(4, "claude-opus-5-5")]
+    assert report.hits_out_of_scope == 1 and "Left out 1 signals" in render_report(report)
+    page = session_page(idx, SignalCache(), "mixed", None, 0, 10, scope)
+    assert page["hit_count"] == 1
+    everything = mine_index(idx, selection=select_models(idx, all_models=True))
+    assert len(everything.sessions[0].hits) == 2

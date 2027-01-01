@@ -180,7 +180,7 @@ class ClaudeCode:
         command = ["bwrap", "--unshare-all", "--share-net", "--die-with-parent", "--new-session"]
         # pasta runs its command as root in a user namespace, where the client refuses to work.
         command += ["--uid", "1000", "--gid", "1000"]
-        command += ["--clearenv", "--ro-bind", "/usr", "/usr"]
+        command += ["--ro-bind", "/usr", "/usr"]
         for name in ("bin", "sbin", "lib", "lib64"):
             path = Path("/", name)
             if path.is_symlink():
@@ -198,9 +198,6 @@ class ClaudeCode:
         command += ["--setenv", "PATH", f"{HOME}/bin:/usr/local/bin:/usr/bin:/bin"]
         command += ["--setenv", "LANG", "C.UTF-8", "--setenv", "DISABLE_AUTOUPDATER", "1"]
         command += ["--setenv", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"]
-        for name in _AUTH:
-            if value := os.environ.get(name):
-                command += ["--setenv", name, value]
         return command
 
     def call(
@@ -365,7 +362,13 @@ def _execute(command: list[str], prompt: bytes, timeout: int) -> bytes:
         stdin.seek(0)
         # The prompt goes through a file, so it never appears in the process list.
         proc = subprocess.Popen(
-            command, stdin=stdin, stdout=out, stderr=subprocess.DEVNULL, start_new_session=True
+            command,
+            stdin=stdin,
+            stdout=out,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+            # So does a key. The sandbox inherits exactly these names and sets the rest itself.
+            env={k: v for k in ("PATH", *_AUTH) if (v := os.environ.get(k))},
         )
         try:
             proc.wait(timeout=timeout)

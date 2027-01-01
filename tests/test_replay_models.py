@@ -29,7 +29,19 @@ def index(tmp_path, *sessions):
     [
         ("claude-opus-5-5-20261014", ("claude-opus-5-5", "claude", (5, 5))),
         ("claude-opus-5-6[1m]", ("claude-opus-5-6", "claude", (5, 6))),
-        ("anthropic/claude-4.6-opus-high", ("claude-4.6-opus", "claude", (4, 6))),
+        ("anthropic/claude-4.6-opus-high", ("claude-opus-4-6", "claude", (4, 6))),
+        ("claude-opus-5.6", ("claude-opus-5-6", "claude", (5, 6))),
+        ("us.anthropic.claude-opus-4-6-v1:0", ("claude-opus-4-6", "claude", (4, 6))),
+        ("claude-3-5-sonnet-20241022", ("claude-sonnet-3-5", "claude", (3, 5))),
+        ("gpt-5-5", ("gpt-5.5", "gpt", (5, 5))),
+        ("gpt-4-32k", ("gpt-4-32k", "gpt", (4, 0))),
+        ("gpt-4o-mini", ("gpt-4o-mini", "gpt", (4, 0))),
+        ("gpt-oss:20b", ("gpt-oss:20b", "gpt-oss", ())),
+        ("gpt-oss-120b", ("gpt-oss-120b", "gpt-oss", ())),
+        ("qwen3-32b", ("qwen3-32b", "qwen", (3, 0))),
+        ("qwen2.5-coder:7b", ("qwen2.5-coder:7b", "qwen", (2, 5))),
+        ("llama-v3p1-70b", ("llama-v3p1-70b", "llama", (3, 1))),
+        ("mixtral-8x7b", ("mixtral-8x7b", "mixtral", ())),
         ("gpt-6.1-codex-high-fast", ("gpt-6.1-codex", "gpt", (6, 1))),
         ("gpt-5.1-codex-max", ("gpt-5.1-codex-max", "gpt", (5, 1))),
         ("grok-4-fast", ("grok-4-fast", "grok", (4, 0))),
@@ -65,6 +77,22 @@ def test_each_family_keeps_its_most_used_and_newest_model(tmp_path):
     assert set(chosen.other_models) == {"claude-sonnet-4-5", "gpt-5.5", "default"}
     assert chosen.includes("claude-opus-5-5-20261014") and not chosen.includes(None)
     assert next(c for c in chosen.choices if c.model == "claude-opus-5-5").sessions == 2
+
+
+def test_sizes_and_spellings_do_not_hide_the_newest_release(tmp_path):
+    idx = index(
+        tmp_path,
+        ("gpt-6.1", 50, 3),
+        ("gpt-6.3", 5, 1),
+        ("gpt-oss:20b", 2, 200),
+        ("claude-opus-5-5", 50, 3),
+        ("claude-opus-5-6", 9, 2),
+        ("claude-5.6-opus-high", 1, 1),
+    )
+    chosen = {c.model: (c.sessions, c.reasons) for c in select_models(idx, available=[]).choices}
+    assert chosen["gpt-6.3"] == (1, ["newest in family"])
+    assert chosen["claude-opus-5-6"] == (2, ["newest in family"])
+    assert set(chosen) == {"gpt-6.1", "gpt-6.3", "gpt-oss:20b", "claude-opus-5-5", "claude-opus-5-6"}
 
 
 def test_a_model_the_account_can_use_counts_before_its_first_session(tmp_path, monkeypatch):
@@ -105,3 +133,14 @@ def test_an_index_without_model_labels_is_not_filtered(tmp_path):
 def test_families_without_version_numbers_keep_their_most_used_name(tmp_path):
     chosen = select_models(index(tmp_path, ("local-code", 3, 1), ("local-chat", 9, 1)), available=[])
     assert "local-chat" in chosen.names
+
+
+def test_a_model_used_only_after_a_switch_can_be_the_newest(tmp_path):
+    row = {"source": "claude", "messages": [("user", "Do it.")], "model": "claude-opus-5-5"}
+    both = ["claude-opus-5-5", "claude-opus-5-6", "<synthetic>"]
+    idx = Index.open(write_index(tmp_path / "index.db", [{**row, "id": "s", "models": both}]))
+    chosen = {c.model: c.reasons for c in select_models(idx, available=[]).choices}
+    assert chosen == {
+        "claude-opus-5-5": ["most used recently"],
+        "claude-opus-5-6": ["newest in family"],
+    }

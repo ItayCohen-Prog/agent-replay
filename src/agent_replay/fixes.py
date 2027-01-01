@@ -116,6 +116,10 @@ def apply_fix(
         path = "/" + edit.path.removeprefix("~/").lstrip("/")
         names = [(name, where) for where, tree in trees.items() for name in tree]
         owners = [pair for pair in names if path.endswith("/" + pair[0])]
+        # A path straight under the home folder names the personal file, never a project's.
+        personal = path.removeprefix(str(Path.home())).lstrip("/")
+        if (edit.path.startswith("~/") or path != f"/{personal}") and (personal, "home") in owners:
+            owners = [(personal, "home")]
         if not owners:
             # One file can have several names, such as a CLAUDE.md that links to AGENTS.md.
             real = Path(edit.path).expanduser().resolve()

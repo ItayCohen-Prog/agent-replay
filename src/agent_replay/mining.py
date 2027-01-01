@@ -8,7 +8,7 @@ from dataclasses import asdict, dataclass, field, replace
 
 from session_viewer.segmenter import is_prompt
 
-from .index import Index, diagnostic_text, excerpt
+from .index import Index, diagnostic_text, excerpt, model_names
 from .models import Selection
 from .taxonomy import FailureCategory as Category
 
@@ -95,6 +95,7 @@ class FailureReport:
     sessions: list[SessionFailures]
     hit_counts: dict[str, int] = field(default_factory=dict)
     selection: Selection | None = None
+    hits_out_of_scope: int = 0
 
     def summary(self) -> dict:
         return dict(
@@ -102,6 +103,7 @@ class FailureReport:
             sessions_with_failures=self.sessions_with_failures,
             by_category=self.by_category,
             hit_counts=self.hit_counts,
+            hits_out_of_scope=self.hits_out_of_scope,
             models=self.selection.describe() if self.selection else None,
         )
 
@@ -277,13 +279,28 @@ class SignalCache:
         return hits
 
 
+def _in_scope(index: Index, row, hits: list[FailureHit], selection: Selection | None):
+    """A session can switch models. Count only the turns that a model in scope answered."""
+    if not selection or not hits or all(map(selection.includes, model_names(row) or [None])):
+        return hits
+    turns = {h.prompt_seq for h in hits if h.prompt_seq is not None}
+    kept = {seq for seq in turns if selection.includes(index.turn_model(row["id"], seq))}
+    return [h for h in hits if h.prompt_seq in kept]
+
+
 def session_page(
-    index: Index, cache: SignalCache, session_id: str, category: Category | None, offset: int, limit: int
+    index: Index,
+    cache: SignalCache,
+    session_id: str,
+    category: Category | None,
+    offset: int,
+    limit: int,
+    selection: Selection | None = None,
 ) -> dict:
     row = index.session(session_id)
     if row is None:
         raise KeyError(session_id)
-    hits = cache.hits(index, row)
+    hits = _in_scope(index, row, cache.hits(index, row), selection)
     if category:
         hits = [hit for hit in hits if hit.category == category]
     page = _with_evidence(index, hits[offset : offset + limit])
@@ -304,10 +321,13 @@ def mine_index(
     rows = index.visible_sessions(source, project, limit, selection)
     sessions = []
     affected, totals = Counter(), Counter()
+    left_out = 0
     for row in rows:
         hits = cache.hits(index, row) if cache else _scan(index, row)
         if category:
             hits = [h for h in hits if h.category == category]
+        found, hits = len(hits), _in_scope(index, row, hits, selection)
+        left_out += found - len(hits)
         if hits:
             counts = Counter(h.category.value for h in hits)
             affected.update(counts.keys())
@@ -323,7 +343,13 @@ def mine_index(
             )
     sessions.sort(key=lambda s: -len(s.hits))
     report = FailureReport(
-        len(rows), len(sessions), dict(affected.most_common()), sessions, dict(totals), selection
+        len(rows),
+        len(sessions),
+        dict(affected.most_common()),
+        sessions,
+        dict(totals),
+        selection,
+        left_out,
     )
     if evidence:
         report.load_evidence(index)

@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 from pydantic import ValidationError
 
@@ -123,3 +125,14 @@ def test_two_names_for_one_file_change_together():
     assert "nobody asked for" in after[".codex/AGENTS.md"]
     assert after[".codex/AGENTS.md"] == after[".claude/CLAUDE.md"]
     assert after["notes.md"] == text
+
+
+def test_a_personal_file_is_not_confused_with_the_project_one():
+    files, home = {".claude/CLAUDE.md": "# Shop\n"}, {".claude/CLAUDE.md": "# Me\n"}
+    added = dict(old="", new="- When asked twice, stop.", cause="missing")
+    project, personal = apply_fix(fix(path="~/.claude/CLAUDE.md", **added), files, home)
+    assert project == files and "asked twice" in personal[".claude/CLAUDE.md"]
+    path = str(Path.home() / ".claude/CLAUDE.md")
+    assert apply_fix(fix(path=path, **added), files, home)[0] == files
+    project, personal = apply_fix(fix(path="~/shop/.claude/CLAUDE.md", **added), files, home)
+    assert "asked twice" in project[".claude/CLAUDE.md"] and personal == home

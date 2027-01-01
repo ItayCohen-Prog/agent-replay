@@ -132,7 +132,9 @@ figure moves in steps of 1%. The limit is therefore approximate for small runs.
 Old failures of retired models fill a long archive. For each family, keep the
 most used recent model and the newest. The first is where fixes pay off today.
 The second is where the user is heading. Weight messages with a 30-day half-life,
-so a favorite from last spring fades. Merge dated snapshots and effort suffixes.
+so a favorite from last spring fades. Merge dated snapshots, effort suffixes and
+the spellings of different clients, such as `claude-4.6-opus` and `claude-opus-4-6`. Read `20b` and `32k` as
+sizes, not versions. When a session switches models, judge each turn by the model that answered it.
 Router labels such as "auto" name no model and are skipped. Report the choice and
 what was left out, because a silent filter looks like missing data.
 
@@ -177,7 +179,8 @@ an empty home, the task's instruction files and a small Git repository. Bubblewr
 is already a dependency of Claude Code's own sandbox on Linux. The user's home is
 not mounted. The client receives the current access token without the refresh
 token, so a leak ends within hours and the copy cannot sign the user out. A trial
-does not start when that token is about to expire. The client needs the internet
+does not start when that token is about to expire. A configured API key travels
+in the environment, which only the same user can read, and never in the process list. The client needs the internet
 but nothing on this machine, where Session Viewer serves the whole archive without
 a login. Claude Code skips Codex's personal rules, Gemini's rules and an `AGENTS.md`
 beside a `CLAUDE.md`. We measured this with 17 file layouts. The runner imports such files when a task includes

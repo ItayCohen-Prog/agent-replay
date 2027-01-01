@@ -10,6 +10,11 @@ def render_report(report: FailureReport, *, max_sessions: int = 20) -> str:
     lines = [
         "Agent Replay failure report",
         *(report.selection.lines() if report.selection else []),
+        *(
+            [f"  Left out {report.hits_out_of_scope} signals from turns on other or unlabelled models"]
+            if report.hits_out_of_scope
+            else []
+        ),
         f"Sessions scanned: {report.sessions_scanned}",
         f"Sessions with signals: {report.sessions_with_failures}",
         "",

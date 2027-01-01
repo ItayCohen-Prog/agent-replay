@@ -135,10 +135,12 @@ function Editor({ session, seq, close }: { session: string; seq: number; close: 
 function Evidence({
   session,
   selected,
+  allModels,
   edit,
 }: {
   session: Session;
   selected: string;
+  allModels: boolean;
   edit: (seq: number) => void;
 }) {
   const [more, setMore] = useState(false);
@@ -149,10 +151,10 @@ function Evidence({
         ? Promise.resolve({ hits: session.hits, hit_count: session.hit_count, offset })
         : get<{ hits: Hit[]; hit_count: number; offset: number }>(
             "/replay/hits",
-            { session_id: session.session_id, category: selected, offset, limit: pageSize },
+            { session_id: session.session_id, category: selected, all_models: allModels, offset, limit: pageSize },
             signal,
           ),
-    [session, selected, offset],
+    [session, selected, allModels, offset],
   );
   const current = offset === 0 ? session : page.data?.offset === offset ? page.data : undefined;
   const hits = more ? current?.hits ?? [] : session.hits.slice(0, 1);
@@ -340,6 +342,7 @@ function Signals() {
                 <Evidence
                   session={s}
                   selected={category}
+                  allModels={allModels}
                   key={category + s.session_id}
                   edit={(seq) => setEditing({ session: s.session_id, seq })}
                 />

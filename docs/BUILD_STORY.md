@@ -20,9 +20,10 @@ session content appears here.
 | 26 | Success read as failure | Ordinary Gemini output and edit previews counted as errors. |
 | 27 | Checks and sandbox of the experiment itself | Writing a command's name in a file counted as running it. A trial could read the whole saved login and reach services on the host. Cursor rules were never read. A case the model skipped was stored as "nothing found". |
 | 28 | Checks again, and files nobody read | A command in backticks inside a commit message still counted as run, and `env -u CI …` hid a real one. A fix to Codex's own instruction file was replayed in a client that never reads that file, so a good fix scored zero. Three README commands failed as written. |
+| 29 | Which model is which | `gpt-oss:20b` was read as version 20, so an old local trial replaced the current GPT. One release spelled two ways counted as two models. A session that switched models counted failures of the excluded one. An API key was visible in the process list. |
 
 Every blocker was reproduced on synthetic data first, then fixed with a regression test. Rounds
-1 to 28 all ended in REJECT.
+1 to 29 all ended in REJECT.
 
 Reviewers worked by building small archives and running the real importer, not by reading the
 diff. That is how they found that most defects sat in the seams: between a client's file format
@@ -90,7 +91,8 @@ instructions, so no fix can cite them. The report prints that count.
 originals were never touched. Each case is a request adapted from an archived session, with a small
 stand-in project and fake commands where the original used a server, a phone or GitHub. The agent is
 the real Claude Code client at the developer's own effort setting. Checks look at what the agent did,
-such as whether it ran the merge, and not at how it explained itself.
+such as whether it ran the merge. The three research cases also check that the reply does not mention
+research. That second check never decided a result.
 
 **Protocol.** The tool proposed six fixes. All six were tested exactly as proposed. Cases were first
 run without any fix to see whether they reproduced the problem. The numbers below come from paired runs:
@@ -196,7 +198,8 @@ That is why the scope includes the newest model as well as the most used one.
 
 ### How far to trust this
 
-It is one developer, one client and small stand-in projects. Repeats of a case are not independent,
+It is one developer, one client and small stand-in projects. The default scope also selected models from
+OpenAI, xAI, Google and Cursor, and their sessions supplied evidence, but fixes were replayed on Claude models only. Repeats of a case are not independent,
 so the count that matters is cases: eight of nine improved on Opus 5.5 and none got worse. On Opus 5.6 five
 of the six cases that failed improved. Several original incidents happened in Codex and were replayed in
 Claude Code. The author of the tool also wrote the cases and the checks, and repaired one stand-in after

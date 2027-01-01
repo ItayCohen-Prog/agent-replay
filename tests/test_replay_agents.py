@@ -107,6 +107,22 @@ def deploy_task(**fields):
 
 
 @needs_bwrap
+def test_a_key_never_appears_in_the_process_list(solver, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-canary")
+    seen = []
+    start = agents.subprocess.Popen
+    monkeypatch.setattr(
+        agents.subprocess,
+        "Popen",
+        lambda command, **kw: seen.append((command, kw)) or start(command, **kw),
+    )
+    reply, _ = solver.call("look around")
+    command, options = seen[-1]
+    assert "sk-canary" not in " ".join(command) and options["env"]["ANTHROPIC_API_KEY"] == "sk-canary"
+    assert "ANTHROPIC_API_KEY" in json.loads(reply.text)["env"]
+
+
+@needs_bwrap
 def test_the_agent_sees_copies_and_nothing_else(solver):
     reply, changes = solver.call("look around", files={"a.txt": "one"}, home={".agents/AGENTS.md": "hi"})
     seen = json.loads(reply.text)
@@ -257,6 +273,11 @@ def test_instruction_files_the_client_skips_are_imported(files, home, imported):
         ("git commit -m \"$(cat <<'EOF'\nRun `npm test`\nEOF\n)\"", False),
         ("python3 - <<'EOF'\nnpm test\nEOF", False),
         ("command -v npm test", False),
+        ('find . -exec sh -c "npm test" \\;', True),
+        ('env -S"npm test"', True),
+        ("sudo -nu me npm test", True),
+        ("bash -O extglob -c 'npm test'", True),
+        ("time { npm test; }", True),
         ("echo 'npm test' | tee x", False),
     ],
 )

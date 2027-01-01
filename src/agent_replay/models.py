@@ -16,6 +16,8 @@ DAY = 86_400
 HALF_LIFE_DAYS = 30
 _FAMILIES = (
     ("claude", re.compile(r"claude|\b(?:fable|opus|sonnet|haiku)\b")),
+    # Open-weight models are a line of their own, not a newer or older GPT.
+    ("gpt-oss", re.compile(r"^gpt-oss\b")),
     ("gpt", re.compile(r"^(?:gpt|chatgpt|codex|o\d)\b")),
     ("gemini", re.compile(r"^gemini")),
     ("grok", re.compile(r"^grok")),
@@ -36,7 +38,18 @@ def canonical(model: str) -> str:
         # These are separate releases, not settings of the base model.
         if not re.search(r"codex-max$|^grok-[34](?:\.1)?-fast$", name):
             name = _EFFORT.sub("", name)
-    return name
+    return _one_spelling(name)
+
+
+def _one_spelling(name: str) -> str:
+    """Clients spell a release differently. Use the provider's own form, such as claude-opus-5-5."""
+    name = re.sub(r"^(?:[a-z]+\.)?anthropic\.|-v\d+(?::\d+)?$", "", name) if "claude" in name else name
+    if found := re.fullmatch(r"claude-(\d+(?:[.-]\d{1,2})?)-([a-z]+)", name):
+        name = f"claude-{found[2]}-{found[1]}"
+    if name.startswith("claude-"):
+        return name.replace(".", "-")
+    name = re.sub(r"^gpt-35\b", "gpt-3.5", name)
+    return re.sub(r"^(gpt|gemini|grok|composer)-(\d)-(\d{1,2})(?=-|$)", r"\1-\2.\3", name)
 
 
 def family(model: str) -> str:
@@ -47,8 +60,11 @@ def family(model: str) -> str:
 
 
 def version(model: str) -> tuple[int, ...]:
-    """Read claude-opus-5-6, claude-4.6-opus and gpt-6.3-astra as comparable versions."""
-    found = re.search(r"(?<![a-z\d])o?(\d{1,2})(?:[.-](\d{1,2}))?(?![\d.])", canonical(model))
+    """Read claude-opus-5-6, gpt-6.3-astra and qwen3 as versions, but not sizes such as 20b or 32k."""
+    found = re.search(
+        r"(?<![\d.])(\d{1,2})(?:[.p-](\d{1,2})(?![\d.]*[bkmt]\b|\d))?(?![\d.]*[bkmt]\b|\d|x\d)",
+        canonical(model),
+    )
     return tuple(int(part or 0) for part in found.groups()) if found else ()
 
 
@@ -91,8 +107,9 @@ class Selection:
             return ["Models: all" + (" (the index names none)" if self.mode == "unlabelled" else "")]
         rows = [f"Models in scope ({self.mode}):"]
         for c in self.choices:
+            volume = f"{c.messages} messages" if c.messages else "after a switch"
             usage = (
-                f"{c.sessions} sessions, {c.messages} messages, last used {c.last_used}"
+                f"{c.sessions} sessions, {volume}, last used {c.last_used}"
                 if c.sessions
                 else "no sessions yet"
             )
@@ -139,6 +156,22 @@ def _usage(index: Index):
         seen["weight"] += row["weight"] or 0
         seen["last"] = max(seen["last"], row["last"] or 0)
         seen["first"] = min(filter(None, (seen["first"], row["first"])), default=None)
+    # A model the user switched to halfway counts as used, without a share of the messages.
+    for row in index.conn.execute(
+        "SELECT j.value AS model, count(*) AS sessions, min(started_at) AS first, max(updated_at) AS last "
+        "FROM sessions, json_each(CASE WHEN json_valid(models) THEN models ELSE '[]' END) AS j "
+        "WHERE hidden=0 AND n_messages>0 AND j.type='text' AND j.value NOT IN ('', '<synthetic>') "
+        "AND j.value IS NOT model GROUP BY j.value"
+    ):
+        name = canonical(row["model"])
+        if name not in usage:
+            usage[name] = dict(
+                sessions=row["sessions"],
+                messages=0,
+                first=row["first"],
+                last=row["last"] or 0,
+                weight=0.0,
+            )
     return usage
 
 

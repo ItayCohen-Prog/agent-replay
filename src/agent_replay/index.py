@@ -55,6 +55,7 @@ def diagnostic_text(text: str, tool: str | None) -> str:
 def mask(text: str | None) -> str:
     """Mask before clipping. Snippets can still contain private information."""
     text = re.sub(r"(?i)\bBearer\s+[^\s,;]+", "Bearer [redacted]", text or "")
+    text = re.sub(r"(?i)\b([a-z][a-z\d+.-]*://[^\s:/@]*:)[^\s/@]+(?=@)", r"\1[redacted]", text)
     text = re.sub(
         r"""(?i)(?<![\w-])(["']?[\w-]*(?:password|token|secret|api[_-]?key)["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)""",
         r"\1[redacted]",

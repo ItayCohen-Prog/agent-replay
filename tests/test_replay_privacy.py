@@ -2,7 +2,7 @@
 
 from replay_index import FIXTURE_SESSIONS, write_index
 
-from agent_replay.index import Index
+from agent_replay.index import Index, mask
 from agent_replay.mining import mine_index
 
 
@@ -24,6 +24,12 @@ def test_index_open_is_read_only(tmp_path):
     except Exception:
         return
     raise AssertionError("replay index connection allowed a write")
+
+
+def test_passwords_in_addresses_are_masked():
+    text = mask("postgres://bob:canary@db/x, redis://:canary@host:6379 and https://host:8080/a@b")
+    assert "canary" not in text and "postgres://bob:[redacted]@db/x" in text
+    assert "https://host:8080/a@b" in text
 
 
 def test_mask_before_clipping_and_search_returns_only_metadata(tmp_path):
