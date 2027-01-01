@@ -228,7 +228,15 @@ Agents often fail because they follow your instructions. A rule like "ask before
 
 ![Fixes tab with the root cause, the edit, its evidence and the replay result](docs/agent-replay.png)
 
-RESULTS_PLACEHOLDER
+Measured on one developer's real setup, with six fixes exactly as the tool proposed them and Claude Opus 5.5:
+
+| | Before | After |
+| --- | --- | --- |
+| Nine cases that reproduced the bad behavior | 0 of 44 | 38 of 45 |
+| Eight guard cases that had to stay the same | 40 of 40 | 40 of 40 |
+| Tokens per trial, mostly cached | 363,000 | 319,000 |
+
+Finding those fixes took 59,693 tokens for 3,634 sessions. One fix showed no benefit and one was too narrow until it was edited. [Full results, method and limits](docs/BUILD_STORY.md#the-experiment).
 
 ### Try it without an archive or API key
 
