@@ -83,6 +83,8 @@ def test_mask_before_clipping_and_search_returns_only_metadata(tmp_path):
         "token => 'canary99'",
         "the api key is canary99x",
         "AccountKey=canary99",
+        "pw: canary99",
+        "redis-cli -h db -a canary99 ping",
         "mysql -u root -pcanary99 shop",
         "https://files.example/a.zip?expires=1&sig=canary99",
         "https://hooks.slack.com/services/T0/B0/canary99",

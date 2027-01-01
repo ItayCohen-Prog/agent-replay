@@ -56,7 +56,7 @@ def diagnostic_text(text: str, tool: str | None) -> str:
 _SECRET_NAME = (
     r"(?:(?:passw(?:or)?d|passphrase|passcode|secret|credential|token(?!s|iz|_count|_limit|_usage))[\w-]{0,40}"
     r"|(?:api|access|account|private|signing|encryption|auth|master|service|license|ssh)[ _-]?key[\w-]{0,40}"
-    r"|(?<![a-z])(?:pass|pwd|pat)"
+    r"|(?<![a-z])(?:pass|pwd|pw|pat)"
     r"|(?-i:(?<![A-Za-z0-9_])[A-Z][A-Z0-9_]{0,60}_KEY))"
 )
 _VALUE = r"(?:(\\*[\"'`]).*?(?:\2|$)|[^\s,;\"'`\\]+)"
@@ -67,11 +67,12 @@ _MASKS = (
     (rf"(?m)({_SECRET_NAME}\\*[\"']?[ \t]*[:=]+>?[ \t]*){_VALUE}", r"\1[redacted]"),
     # "the token is abc123" and "auth_token abc123"
     (
-        rf"({_SECRET_NAME}[ \t]+(?:is[ \t]+)?[\"'`]?)(?=[^\s\d]*\d)(?=[^\sa-z]*[a-z])[\w+/=.-]{{8,}}",
+        rf"({_SECRET_NAME}[ \t]+(?:is[ \t]+)?[\"'`]?)(?=[^\s\d]*\d)(?=[^\sa-z]*[a-z])[\w+/=.-]{{6,}}",
         r"\1[redacted]",
     ),
     (rf"(?m)(?<![\w-])(--?[\w-]{{0,40}}?{_SECRET_NAME}[ \t]+)(?!-){_VALUE}", r"\1[redacted]"),
     (r"(\s(?:-u|--user)[ \t=]+[\"']?[^\s:\"']{1,80}:)(?!\d+(?:\s|$))[^\s\"']+", r"\1[redacted]"),
+    (r"(\bredis-cli\s[^\n|;]{0,200}?(?-i:(?<=\s)-a)\s*)\S+", r"\1[redacted]"),
     (r"(\bsshpass\s+-p\s*)\S+", r"\1[redacted]"),
     (r"(\b(?:mysql|mariadb)[\w-]{0,20}\s[^\n|;]{0,200}?(?-i:(?<=\s)-p))[^\s\"']+", r"\1[redacted]"),
     # Signed links and webhooks carry their secret in the address.

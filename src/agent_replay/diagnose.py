@@ -588,6 +588,14 @@ def diagnose(
     by_rule: dict[str, Fix] = {}
     queue, barren = list(leads[:limit]), 0
     asked: set[str] = set()
+    seen_in: dict[str, set[str]] = {}
+
+    def add_evidence(fix: Fix, lead: Lead) -> None:
+        """Groups never share an incident, but one session can be in several groups."""
+        fix.incidents += len(lead.cluster.incidents)
+        seen_in[fix.id] |= {i.session_id for i in lead.cluster.incidents}
+        fix.sessions = len(seen_in[fix.id])
+
     while queue:
         if barren >= patience:
             done.stopped = f"{barren} cases in a row produced no usable fix"
@@ -610,8 +618,7 @@ def diagnose(
             if lead.causal in by_rule:
                 # The same rule already has a fix. More evidence needs no more tokens.
                 fix = by_rule[lead.causal]
-                fix.incidents += len(lead.cluster.incidents)
-                fix.sessions += lead.cluster.sessions
+                add_evidence(fix, lead)
                 done.covered += 1
                 continue
             alone = _batch_prompt([lead])[0]
@@ -680,11 +687,11 @@ def diagnose(
                         done.rejected.append({"title": fix.title, "reason": same})
                         continue
                 if same:
-                    same.incidents += fix.incidents
-                    same.sessions += fix.sessions
+                    add_evidence(same, lead)
                     continue
                 barren = 0
                 done.fixes.append(fix)
+                seen_in[fix.id] = {i.session_id for i in lead.cluster.incidents}
                 done.depth_of[fix.id] = done.examined
                 if fix.cause == "instruction":
                     by_rule.setdefault(outcome["rule"], fix)

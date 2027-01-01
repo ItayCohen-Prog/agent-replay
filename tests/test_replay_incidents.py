@@ -45,6 +45,44 @@ def test_planted_causes_rise_above_ordinary_sessions(tmp_path):
     assert not noise.incidents[0].noticed and noise is found.clusters[-1]
 
 
+@pytest.mark.parametrize("answer", ["", "Done."])
+def test_the_same_correction_in_other_sessions_is_not_a_copy(tmp_path, answer):
+    correction = "No, that's wrong. I told you to use pnpm instead of npm."
+    rows = [
+        {
+            "id": f"claude:{n}",
+            "source": "claude-code",
+            "updated_at": 1_700_000_000.0 + 3600 * n,
+            "messages": [
+                ("user", f"Add the package {name}."),
+                {"kind": "output", "text": answer, "final": True},
+                ("user", correction),
+            ],
+        }
+        for n, name in enumerate(["lodash", "zod", "dayjs"])
+    ]
+    # A mirror of the last session, written by another host a moment later.
+    rows.append({**rows[-1], "id": "t3:2", "source": "t3", "updated_at": rows[-1]["updated_at"] + 5})
+    found = run(write_index(tmp_path / "index.db", rows))
+    assert sorted(i.copies for i in found.incidents) == [1, 1, 2] and len(found.clusters) == 1
+
+
+def test_a_fork_with_new_times_is_a_copy(tmp_path):
+    turn = [
+        (
+            "user",
+            "Update the invoice layout so that every total lines up on the right side of the page, also on phones.",
+        ),
+        {"kind": "output", "text": "Done.", "final": True},
+        ("user", "That's not what I asked for. Undo it."),
+    ]
+    rows = [
+        {"id": f"c{n}", "source": "codex", "updated_at": 1_700_000_000.0 + 90_000 * n, "messages": turn}
+        for n in range(2)
+    ]
+    assert [i.copies for i in run(write_index(tmp_path / "index.db", rows)).incidents] == [2]
+
+
 def test_copies_of_one_event_count_once(tmp_path):
     turn = [
         ("user", "Update the invoice layout."),

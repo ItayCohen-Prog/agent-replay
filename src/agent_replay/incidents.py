@@ -339,17 +339,36 @@ def scan_session(index: Index, session, selection: Selection) -> list[Incident]:
     return found
 
 
+def _same_event(a: Incident, b: Incident) -> bool:
+    """Tell a copied turn from a user who had to say the same thing again.
+
+    A copy repeats a text too long to be written twice, or the same request within two minutes. Another
+    host can wrap the request in text of its own. The caller compares the feedback.
+    """
+    answers = [_flat(i.answer[-200:]) for i in (a, b)]
+    first, second = sorted((_flat(i.request) for i in (a, b)), key=len)
+    if answers[0] == answers[1] and len(answers[0]) >= 80:
+        return True
+    near = a.session_id != b.session_id and abs(a.when - b.when) <= 120
+    wrapped = first[:200] in second or first[-200:] in second
+    return near and wrapped or bool(a.feedback) and len(first) >= 80 and first[:500] == second[:500]
+
+
+def _flat(text: str) -> str:
+    return " ".join(text.lower().split())
+
+
 def dedupe(incidents: list[Incident]) -> list[Incident]:
     """Forks, resumed threads and mirrored hosts copy turns. Count each event once."""
-    unique: dict[str, Incident] = {}
+    unique: dict[str, list[Incident]] = defaultdict(list)
     for item in sorted(incidents, key=lambda i: (-i.score, i.when, i.session_id)):
         basis = f"{item.feedback[:300]}\0{item.answer[-200:]}" if item.feedback else item.request[:500]
-        key = hashlib.sha256(" ".join(basis.lower().split()).encode()).hexdigest()
-        if key in unique:
-            unique[key].copies += 1
+        events = unique[_flat(basis)]
+        if known := next((e for e in events if _same_event(e, item)), None):
+            known.copies += 1
         else:
-            unique[key] = item
-    return list(unique.values())
+            events.append(item)
+    return [event for events in unique.values() for event in events]
 
 
 # A path with spaces counts only when it ends like an instruction file, because prose can look alike.

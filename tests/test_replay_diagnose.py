@@ -513,3 +513,13 @@ def test_suggest_reports_scope_tokens_and_saves_fixes(found, tmp_path):
     assert "38 sessions on this machine" in text and f"-{GATE}" in text and "Not replayed yet" in text
     assert {f["id"] for f in saved_fixes()} == {f["id"] for f in result["fixes"]}
     assert "Nothing has been sent" in render(suggest(idx, select_models(idx, available=[]), None))
+
+
+def test_evidence_counts_each_session_once(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    idx, local, *_ = _two_complaints(tmp_path)
+    for cluster in local.clusters:
+        for n, item in enumerate(cluster.incidents):
+            item.session_id = f"s:{n}"
+    (fix,) = diagnose(local, idx, Proposes({"mood": MOOD, "ticket": MOOD})).fixes
+    assert (fix.incidents, fix.sessions) == (4, 2)

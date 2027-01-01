@@ -26,9 +26,10 @@ session content appears here.
 | 32 | Rules that already exist | Replay proposed a new rule because "no rule covers this" without reading the file. After the user applied a fix, the next run proposed it again. |
 | 33 | A file that cannot be read | On Python 3.13, one session recorded under `/root` stopped the whole command, because the newer version our tests used locally hides that error. Applied deletions were shown as outdated, and a rule that was only to be shortened as already fixed. |
 | 34 | Words in common are not meaning in common | Two new rules about commit messages were merged into one, and after applying it the other was reported as already present. A preference learned in one project could land in the personal file, depending on folder depth. |
+| 35 | The same words, said again | A user who corrected three sessions in exactly the same words was counted once, as if the sessions were copies. The more consistent the user, the more likely the tool was to miss the preference. |
 
 Every blocker was reproduced on synthetic data first, then fixed with a regression test. Rounds
-1 to 34 all ended in REJECT.
+1 to 35 all ended in REJECT.
 
 Reviewers worked by building small archives and running the real importer, not by reading the
 diff. That is how they found that most defects sat in the seams: between a client's file format
@@ -86,7 +87,7 @@ run, the sixth find is an edit to a neighboring rule with the same effect. We ha
 proposals, so count them as possible noise.
 
 The first default run produced the fixes tested below and matches the table above it. The archive then
-grew by one nightly import, to 4,401 sessions in scope and 173 groups, and the other four default runs
+grew by one nightly import, to 18,737 sessions with 4,401 in scope and 173 groups, and the other four default runs
 read that larger archive.
 
 Round 31 showed that some groups had been left out wrongly. On this archive, 4 of the 10 groups dropped
@@ -102,6 +103,9 @@ Round 34 showed that two different rules on one topic were merged because they s
 the analyst, with an exact quote from the file, can call a rule a repeat. The next three runs proposed 7, 7 and 6
 fixes. Over all 17 default runs the count is 6 of 6 sixteen times and 5 of 6 once. Running the last one
 again without new sessions cost nothing. We have not tested the proposals outside the six.
+
+Round 35 changed what counts as a copy. That split 12 more incidents out of this archive and left the number of
+groups at 186, so we did not repeat the runs.
 
 The first version did not fail because the model was weak. It was allowed to skip a case without
 saying so. Asking for a verdict on every case, in smaller batches, with the strongest evidence
@@ -177,7 +181,7 @@ trial. Of 66 pairs on Opus 5.6, 15 improved and none got worse.
 | The three research cases, Opus 5.5 | 9.1 M | 3.7 M | $13.89 | $4.82 |
 | The three research cases, Opus 5.6 | 3.5 M | 1.4 M | $7.10 | $2.41 |
 
-Between 81% and 91% of the input came from the prompt cache. Costs are list prices reported by the client.
+Between 75% and 94% of the input in each row came from the prompt cache. Costs are list prices reported by the client.
 The two unfinished trials reported no usage, so their tokens are missing. Nearly all of the saving comes
 from the research rule. The server and leftover fixes raised tokens per trial by 24% to 57%, because the agent now does
 the job instead of handing it back. The other groups changed by 13% or less.
