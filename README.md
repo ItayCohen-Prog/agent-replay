@@ -224,7 +224,7 @@ Agents often fail because they follow your instructions. A rule like "ask before
 
 1. **Find.** Every session is sorted on your machine, for free. Only a few masked excerpts go to a model, and only if you turn that on.
 2. **Fix.** Each fix changes the text that caused the behavior and links to the turns that show it. Advice like "be more careful" is rejected.
-3. **Prove.** The same tasks run in a sandboxed Claude Code before and after the edit. Guard tasks check that the protection you wanted still works.
+3. **Prove.** The same tasks run in a sandboxed Claude Code before and after the edit (Linux, with Bubblewrap and pasta). Guard tasks check that the protection you wanted still works.
 
 ![Fixes tab with the root cause, the edit, its evidence and the replay result](docs/agent-replay.png)
 

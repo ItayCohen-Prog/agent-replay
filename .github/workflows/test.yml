@@ -50,10 +50,11 @@ jobs:
           docker tag "$image" docker.io/library/python:3.13-slim-bookworm
           echo "REPLAY_CHROMIUM=$(command -v google-chrome)" >> "$GITHUB_ENV"
           test -x "$(command -v google-chrome)"
-          sudo apt-get install -y --no-install-recommends bubblewrap
+          sudo apt-get install -y --no-install-recommends bubblewrap passt
           # Ubuntu 24.04 blocks user namespaces for unprofiled programs by default.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           bwrap --unshare-all --ro-bind / / true
+          pasta --config-net --quiet -- true
       - name: Test archive, CLI, sandbox, MCP and browser on synthetic data
         env:
           REPLAY_TEST_ENGINE: docker

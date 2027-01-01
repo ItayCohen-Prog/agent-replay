@@ -158,8 +158,10 @@ success. That is a reason to test each edit, not to trust any.
 Run the same task with and without the edit, alternate the order, and report every
 task by itself, including tasks that did not reproduce the problem. Add guard
 tasks for behavior that must survive, since deleting every gate would also "fix"
-an approval problem. Judge actions through tool calls instead of wording where
-possible. As in [Anthropic's guidance](https://www.anthropic.com/research/demystifying-evals-for-ai-agents),
+an approval problem. Judge actions instead of wording where possible. Our first check searched
+the whole tool input, so an agent that wrote "npm test" into a file passed a check
+for running it. Commands are now split the way a shell would and matched from their
+first word. As in [Anthropic's guidance](https://www.anthropic.com/research/demystifying-evals-for-ai-agents),
 keep trial outcomes separate from harness failures. In Python checks, attribute
 exceptions in workspace code to the candidate. A syntax error in the verifier is a
 grader error. Never edit the user's files.
@@ -170,10 +172,14 @@ Instruction problems depend on how a client loads files, skills and tools, so a
 bare chat request cannot reproduce them. Run Claude Code itself in Bubblewrap with
 an empty home, the task's instruction files and a small Git repository. Bubblewrap
 is already a dependency of Claude Code's own sandbox on Linux. The user's home is
-not mounted. Only a short-lived copy of the login token enters, and a trial does
-not start when that token is about to expire, because a refresh inside the sandbox
-could sign the user out. The client needs the network, so this runner is for tasks
-the operator reviewed. Fake commands on the path stand in for servers. Other
+not mounted. The client receives the current access token without the refresh
+token, so a leak ends within hours and the copy cannot sign the user out. A trial
+does not start when that token is about to expire. The client needs the internet
+but nothing on this machine, where Session Viewer serves the whole archive without
+a login. [pasta](https://passt.top/passt/about/), which rootless Podman already
+uses, gives each trial its own network stack with no route to the host's loopback.
+An agent can still send data out, so this runner is for tasks the operator
+reviewed. Fake commands on the path stand in for servers. Other
 clients can join through the adapter contract. We started with Claude Code because
 it reports tool calls, tokens and plan usage in one stream.
 

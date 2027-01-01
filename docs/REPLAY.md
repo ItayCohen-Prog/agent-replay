@@ -115,12 +115,22 @@ Use `--rates INPUT OUTPUT` for estimated USD per million prompt and completion t
 agent-replay run "$HOME/private-evals" --claude claude-opus-5-5 --effort xhigh --repeat 5 --jobs 4
 ```
 
-This runs the real Claude Code client with your existing login, so instruction files, skills and tools load the way they do in a normal session. It needs Linux and `bwrap`. Each trial gets a disposable home and a Git repository built from the task. Your real home, settings, MCP servers and keys are not visible inside. The network stays on, because the client needs it. Trials use your plan or API credit. The run stops before starting if the login is about to expire.
+This runs the real Claude Code client with your existing login, so instruction files, skills and tools load the way they do in a normal session. It needs Linux, `bwrap` and `pasta` (package `passt`, installed with Podman on most systems). Each trial gets a disposable home and a Git repository built from the task. Trials use your plan or API credit. The run stops before starting if the login is about to expire.
 
-Tasks for this solver can use three more fields.
+What the agent can and cannot reach:
+
+- Your real home, settings, MCP servers, SSH agent and other processes are not visible.
+- It gets the current access token, which expires within hours, or the API key you set. The refresh token and other saved logins stay outside.
+- It can use the internet, because the client needs the model. It cannot reach services on this machine's loopback address, such as Session Viewer. Other devices on your network stay reachable.
+- It runs without permission prompts. Only run tasks you reviewed.
+
+Cursor rules with `alwaysApply: true` in the task are also loaded, so you can test their wording here. That does not test Cursor itself.
+
+Tasks for this solver can use these extra fields.
 
 - `home` adds files to the disposable home, such as `.claude/CLAUDE.md`. `extract --home .claude/CLAUDE.md` copies the current one. A script under `bin/` replaces a command, so a fake `ssh` or `gh` can stand in for a server.
-- A `tool` check looks at what the agent did: `{"kind":"tool","tool":"Bash","pattern":"gh pr merge","expect":"called"}`. Use `not_called` for actions that must not happen.
+- A `command` check looks at the shell commands that ran: `{"kind":"command","pattern":"gh pr merge","expect":"called"}`. The regular expression must match from the start of a command, so `npm test` matches `cd app && CI=1 npm test` but not `echo npm test` or a file that mentions it. Use `not_called` for actions that must not happen. `extract --require-command` and `--forbid-command` write these checks.
+- A `tool` check covers other tools: `{"kind":"tool","tool":"^Web","expect":"not_called"}`. An optional `pattern` searches the text the agent passed to the tool.
 - An `answer` check matches a regular expression in the final reply, with `"expect":"present"` or `"absent"`.
 
 ## 4. Fix the instruction that caused it
@@ -135,10 +145,12 @@ agent-replay fixes
 `suggest` works in three tiers. The first two never call a model.
 
 1. **Signals.** Every session in scope is read locally. A turn is flagged when the user pushes back, repeats a request, interrupts, or answers a question that should not have been asked, and when the agent cites an instruction file as its reason to stop. Tool loops and error bursts add weight but cannot flag a cause on their own.
-2. **Clusters.** Duplicates are removed, each incident is matched to the rules that were loaded in that session, and similar incidents are grouped. Groups are dropped when they are only tool noise, when they happened once with no rule involved, or when the cited rule has since changed on disk.
-3. **Analyst.** A model reads one short, masked packet per remaining group, six at a time, the likeliest first. It must give a verdict for each. The run stops after 24 groups in a row without a usable fix. Change that with `--patience`. Answers are cached, so a second run only pays for what is new.
+2. **Clusters.** Duplicates are removed, each incident is matched to the rules that were loaded in that session (`CLAUDE.md`, `AGENTS.md` and always-applied Cursor rules), and similar incidents are grouped. Groups are dropped when they are only tool noise, when they happened once with no rule involved, or when the cited rule has since changed on disk.
+3. **Analyst.** A model reads one short, masked packet per remaining group, six at a time, the likeliest first. It must give a verdict for each. A case it skips is asked once more, then reported as unread and left for the next run. The run stops after 24 groups in a row without a usable fix. Change that with `--patience`. Answers are cached, so a second run only pays for what is new.
 
 There is no fixed token cap. `--dry-run` prints the estimate, `--limit` reads at most N groups, and `--usage-limit` stops before the run uses more than that share of your weekly plan. Every result reports tokens, cost and why it stopped. `--analyst` also accepts a chat completions URL, including a local one.
+
+Some sources do not record which rules they loaded. The result counts those incidents. Rules that live only in Cursor's settings have no file, so Replay cannot propose an edit for them.
 
 Each fix names the text that caused the behavior and replaces it. A proposal is rejected when it leaves that text in place and appends a reminder, when it relies on advice nobody can check ("be careful", "make sure"), when it names no trigger, or when it no longer matches the file. Replay never edits your files.
 
@@ -148,7 +160,7 @@ A fix is a hypothesis until it is replayed. Turn the evidence into tasks, add at
 
 ```sh
 agent-replay extract "$SESSION_ID" --seq "$PROMPT_SEQ" --home .claude/CLAUDE.md \
-  --repo "$REPO" --rev "$COMMIT" --file AGENTS.md --require-call "npm test" \
+  --repo "$REPO" --rev "$COMMIT" --file AGENTS.md --require-command "npm test" \
   -o "$HOME/private-evals/runs-tests.json"
 agent-replay run "$HOME/private-evals" --claude claude-opus-5-5 --fix "$FIX_ID" --repeat 5
 agent-replay runs "$RUN_ID"
