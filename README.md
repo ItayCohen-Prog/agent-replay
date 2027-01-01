@@ -273,7 +273,7 @@ cd web && npm ci && npm run dev     # proxies /api to 127.0.0.1:8765
 | `src/session_viewer/embedder.py`, `embed_service.py` | Local and OpenAI embeddings, the on-demand llama.cpp unit |
 | `src/session_viewer/mapper.py`, `labeler.py`, `titler.py`, `segmenter.py` | Layout, topics, topic names, session titles, sub-topics |
 | `src/session_viewer/server.py` | The HTTP API, documented in [docs/API.md](docs/API.md) |
-| `src/agent_replay/` | Failure mining, eval tasks, isolated trials, reports, config suggestions, MCP server |
+| `src/agent_replay/` | Failure mining, eval tasks, instruction fixes, isolated trials, reports, MCP server |
 | `plugins/` | Local integrations for Claude Code, Codex and T3 Code |
 | `docs/REPLAY.md` | Task contracts, sandbox policy, plugin tools and verification |
 | `web/` | The React UI (Vite, deck.gl) |

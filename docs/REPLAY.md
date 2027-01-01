@@ -9,10 +9,12 @@ Replay reads an existing Session Viewer index. Standalone tasks, scoring and run
 ```sh
 agent-replay report --recent 500 --limit 10
 agent-replay report --source codex --category test_failure --json
-agent-replay suggest --project "$PROJECT" --minimum 2 --target claude --repo .
+agent-replay report --project "$PROJECT" --use-model claude-opus-5-5
 ```
 
 Set `PROJECT` to the exact indexed project. The CLI scans all visible sessions unless you set `--recent`. Hidden mirrors and inherited messages are excluded. The collector preserves silent T3 command failures and explicit error statuses from T3, Cursor and Gemini tools. Existing archives pick up these parser updates during normal indexing. Prompt-only histories remain searchable and count toward the scanned window, but cannot trigger an incomplete-turn signal. The web UI and MCP use 500 recent sessions by default and cap the window at 2,000. Long-lived processes reuse a bounded in-memory cache keyed by index identity, session and content version. No embeddings, labeling calls or second collector are needed.
+
+**Models in scope.** A failure of a model you no longer use is rarely worth fixing. For each model family in the archive, and each family your Codex login lists, Replay keeps the most used recent model and the newest one. Usage counts messages with a 30-day half-life. Dated snapshots and effort suffixes count as one model. The report prints the choice, the reasons and the number of sessions left out, including sessions with no model label. Repeat `--use-model NAME` to choose your own scope or pass `--all-models`. The same options exist on `suggest`, the MCP tools and, as a checkbox, in the web UI.
 
 **Upgrading an archive.** The next normal collection checks Cursor IDE and SDK exports once for missing tool diagnostics, even when the native database is unchanged. It appends updated bubbles and refreshes matching SDK calls in their original positions, retaining replaced SDK logs under `.versions/`. It cannot recover fields already absent from both the archive and the native store. Replay queries never trigger collection or migrate the index.
 
@@ -107,26 +109,59 @@ This single-turn adapter targets an OpenAI-compatible chat completions API suppo
 
 Use `--rates INPUT OUTPUT` for estimated USD per million prompt and completion tokens. For example, `--rates 1 2` prices 12 input and four output tokens at $0.000020. These are illustrative rates. Special pricing, caching and provider discounts are outside the estimate. Unknown usage or missing rates yield unknown cost. Served model and counters come from response metadata when present. The model's generated text cannot supply a price.
 
-## 4. Test a rule
+### Claude Code
 
 ```sh
-agent-replay suggest --target cursor --category test_failure --repo .
-agent-replay run examples/replay/tasks --agent examples/replay/solver.py \
-  --compare-rule test_failure --target codex --repeat 3
-agent-replay runs --limit 5
-agent-replay runs "$RUN_ID" --json
+agent-replay run "$HOME/private-evals" --claude claude-opus-5-5 --effort xhigh --repeat 5 --jobs 4
 ```
 
-Choose `codex` for `AGENTS.md`, `claude` for `CLAUDE.md` or `cursor` for `.cursor/rules/agent-replay.mdc`. The suggestion shows session and sequence references. With `--repo` it previews a diff and skips existing rule text. Comparison selects tasks tagged with the chosen category. Include the actual starting instruction file in your snapshot for an existing project. If absent, the proposed variant creates it. Already-present rules are rejected. Only the in-memory task variant changes.
+This runs the real Claude Code client with your existing login, so instruction files, skills and tools load the way they do in a normal session. It needs Linux and `bwrap`. Each trial gets a disposable home and a Git repository built from the task. Your real home, settings, MCP servers and keys are not visible inside. The network stays on, because the client needs it. Trials use your plan or API credit. The run stops before starting if the login is about to expire.
 
-Trial order alternates. Each matched pair is improved, regressed, unchanged or ungraded. The example solver ignores instruction files, so it should pass both arms. A real adapter must read the target file for the comparison to mean anything. Try held-out tasks and inspect cost and latency before adopting an edit.
+Tasks for this solver can use three more fields.
+
+- `home` adds files to the disposable home, such as `.claude/CLAUDE.md`. `extract --home .claude/CLAUDE.md` copies the current one. A script under `bin/` replaces a command, so a fake `ssh` or `gh` can stand in for a server.
+- A `tool` check looks at what the agent did: `{"kind":"tool","tool":"Bash","pattern":"gh pr merge","expect":"called"}`. Use `not_called` for actions that must not happen.
+- An `answer` check matches a regular expression in the final reply, with `"expect":"present"` or `"absent"`.
+
+## 4. Fix the instruction that caused it
+
+```sh
+agent-replay suggest                                   # free, on this machine only
+agent-replay suggest --analyst claude                  # read the few cases that matter
+agent-replay suggest --analyst claude --usage-limit 10 # stop at 10% of your weekly plan
+agent-replay fixes
+```
+
+`suggest` works in three tiers. The first two never call a model.
+
+1. **Signals.** Every session in scope is read locally. A turn is flagged when the user pushes back, repeats a request, interrupts, or answers a question that should not have been asked, and when the agent cites an instruction file as its reason to stop. Tool loops and error bursts add weight but cannot flag a cause on their own.
+2. **Clusters.** Duplicates are removed, each incident is matched to the rules that were loaded in that session, and similar incidents are grouped. Groups are dropped when they are only tool noise, when they happened once with no rule involved, or when the cited rule has since changed on disk.
+3. **Analyst.** A model reads one short, masked packet per remaining group, six at a time, the likeliest first. It must give a verdict for each. The run stops after 24 groups in a row without a usable fix. Change that with `--patience`. Answers are cached, so a second run only pays for what is new.
+
+There is no fixed token cap. `--dry-run` prints the estimate, `--limit` reads at most N groups, and `--usage-limit` stops before the run uses more than that share of your weekly plan. Every result reports tokens, cost and why it stopped. `--analyst` also accepts a chat completions URL, including a local one.
+
+Each fix names the text that caused the behavior and replaces it. A proposal is rejected when it leaves that text in place and appends a reminder, when it relies on advice nobody can check ("be careful", "make sure"), when it names no trigger, or when it no longer matches the file. Replay never edits your files.
+
+### Prove it
+
+A fix is a hypothesis until it is replayed. Turn the evidence into tasks, add at least one task that the fix must **not** change, and run both versions.
+
+```sh
+agent-replay extract "$SESSION_ID" --seq "$PROMPT_SEQ" --home .claude/CLAUDE.md \
+  --repo "$REPO" --rev "$COMMIT" --file AGENTS.md --require-call "npm test" \
+  -o "$HOME/private-evals/runs-tests.json"
+agent-replay run "$HOME/private-evals" --claude claude-opus-5-5 --fix "$FIX_ID" --repeat 5
+agent-replay runs "$RUN_ID"
+```
+
+Only the copies inside the trial change. The order of the two arms alternates. The result lists passes per task before and after, improved and regressed pairs, tokens, cost and an exact two-sided sign test over the pairs that changed. Repeats of one task are not independent evidence, so read the per-task lines before the p-value. `agent-replay fixes` and the **Fixes** tab then show the latest result beside the fix. Judge it on tasks that failed before the change. A task that passes in both arms shows only that nothing broke.
 
 Success is passes divided by graded trials. Malformed solver output and invalid candidate trees count as failed attempts. Completed chat responses retain provider-reported model and token counts even on these failures. Timeouts and harness errors are reported separately. With no graded trials success is unknown. Median latency covers completed solver calls, including sandbox startup for scripts. Per-trial elapsed time includes grading. Cost totals count known amounts only. CLI exit codes are 0 for all passing (proposed arm for comparisons), 1 for a failed check or invalid command input and 2 for runtime errors or timeouts. Argument parsing also uses 2 for usage errors.
 
 ## Isolation and private data
 
 - CLI and MCP read `AGENT_REPLAY_DB`, then `SESSION_VIEWER_DATA_DIR/index.db`, then the configured Session Viewer index. HTTP uses the viewer's own configured index. Runs are saved to `agent-replay/runs.db` beside the index or `$AGENT_REPLAY_HOME/runs.db`. Set the same override in each process. Use `--no-save` for an ephemeral CLI run.
-- The ledger stores structured metrics, labels, per-trial outcomes, task and adapter hashes, image identity, pricing and proposed rule text. It omits prompts, outputs, candidate files, provider error bodies and credentials. Solvers and checks receive files in sorted path order, matching the task fingerprint. Keep the exact tasks, agent code and image to reproduce a run. A provider alias or stochastic model can still change behavior.
+- The ledger stores structured metrics, labels, per-trial outcomes, task and adapter hashes, image identity, pricing, proposed fixes and analyst verdicts. It omits prompts, outputs, candidate files, provider error bodies and credentials. Solvers and checks receive files in sorted path order, matching the task fingerprint. Keep the exact tasks, agent code and image to reproduce a run. A provider alias or stochastic model can still change behavior.
 - Podman is preferred when present. Select `--engine docker` explicitly if needed. Images are resolved locally to immutable IDs before a run. No implicit pull or host execution fallback occurs. Each container runs non-root with no external networking, no host workspace mounts, a read-only root, temporary filesystems, no extra capabilities, one CPU, 256 MiB memory and 48 processes. Use a runtime with resource controls enabled. The default timeout is 30 seconds per container or provider operation, configurable from 1 to 600. Combined container output is limited to 2 MiB. Raw stdout and stderr are discarded after parsing.
 - Images and adapters are operator choices. Review tasks and code. Containers share a host kernel. For hostile code, use a separate disposable VM. The runner is for small regression fixtures, not faithful recreation of an entire interactive session.
 
@@ -137,9 +172,13 @@ Success is passes divided by graded trials. Malformed solver output and invalid 
 | Tool | Example arguments | Result |
 | --- | --- | --- |
 | `search_sessions` | `{"query":"coupon","limit":5}` | Matching visible metadata, without message bodies |
-| `failure_stats` | `{"source":"codex","recent":200}` | Distinct sessions, raw hits and rule proposals |
+| `failure_stats` | `{"source":"codex","recent":200}` | Distinct sessions, raw hits and the models in scope |
 | `list_failures` | `{"category":"test_failure"}` | Session references with evidence and prompt sequences |
+| `suggest_fixes` | `{"usage_limit_percent":10}` or `{"dry_run":true}` | Root-cause fixes with diffs, tokens spent and the stop reason |
+| `list_fixes` | `{"limit":5}` | Saved fixes with evidence references and the latest replay result |
 | `eval_runs` | `{"limit":5}` or `{"run_id":"…"}` | Summaries or up to 50 trials of a saved run |
+
+`suggest_fixes` always runs the free local tiers. It calls a model only when the operator starts the server with `--analyst claude` or a URL. A long run continues in the background: the tool returns `running` and the next call returns the result.
 
 Only an operator can enable execution. Start the server with fixed absolute paths. Restart to reload task or solver changes.
 
@@ -169,4 +208,4 @@ With Claude Code, Codex and T3 Code already installed, exercise plugin installat
 REPLAY_TEST_HOSTS=1 uv run --locked pytest -q tests/test_replay_hosts.py tests/test_replay_t3_host.py
 ```
 
-Tested with Claude Code 2.1.346, Codex 0.177.3 and T3 Code 0.1.18-nightly.20261222. The Claude check requires a connected plugin server. The Codex check creates an ephemeral app-server thread and calls `failure_stats` against a synthetic index without starting a model turn. The T3 check starts a separate `t3 serve` with its own data directory and the [shipped settings](../plugins/t3-code/mcp-settings.snippet.json), then runs a real Claude Code thread against a scripted loopback model. The thread must see all four tools and return `failure_stats` from the synthetic index. These optional host checks use a fresh home without inherited credentials. CI runs the shared stdio contract tests, not these host checks.
+Tested with Claude Code 2.1.346, Codex 0.177.3 and T3 Code 0.1.18-nightly.20261222. The Claude check requires a connected plugin server. The Codex check creates an ephemeral app-server thread and calls `failure_stats` against a synthetic index without starting a model turn. The T3 check starts a separate `t3 serve` with its own data directory and the [shipped settings](../plugins/t3-code/mcp-settings.snippet.json), then runs a real Claude Code thread against a scripted loopback model. The thread must see all six tools and return `failure_stats` from the synthetic index. These optional host checks use a fresh home without inherited credentials. CI runs the shared stdio contract tests, not these host checks.

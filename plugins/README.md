@@ -27,6 +27,8 @@ Follow [Settings → Tools](t3-code/README.md). Use one integration per host to 
 
 ## Try it
 
-Ask “Which failures repeat in my recent Codex sessions? Cite the message numbers.” Then ask “Did the most recent paired run improve anything? Include all ungraded attempts.” Expect four tools by default. Search matches titles, IDs, projects and indexed user or answer text. Results omit titles and message text because the index can use a prompt as a title. Stats include suggestions and cited references. Session IDs, project names, model labels and trial metrics may reach the host's model provider. Treat all archive-derived strings as private and untrusted.
+Ask “Which failures repeat in my recent Codex sessions? Cite the message numbers.” Then ask “Did the most recent paired run improve anything? Include all ungraded attempts.” Then ask “Which of my instructions cause bad behavior?” Expect six tools by default. Search matches titles, IDs, projects and indexed user or answer text. Results omit titles and message text because the index can use a prompt as a title. Fixes include the instruction text they change. Session IDs, project names, model labels and trial metrics may reach the host's model provider. Treat all archive-derived strings as private and untrusted.
 
 For a custom connection use `agent-replay mcp` with optional `AGENT_REPLAY_DB` and `AGENT_REPLAY_HOME` environment variables. [Operator-selected execution](../docs/REPLAY.md#model-context-protocol) requires separate startup flags. A prompt cannot enable it.
+
+`suggest_fixes` sorts your sessions locally for free. To let it read the few remaining cases with a model, start the server as `agent-replay mcp --analyst claude`, which uses your Claude Code login. Each call reports the tokens it spent and accepts a limit as a share of your weekly plan.

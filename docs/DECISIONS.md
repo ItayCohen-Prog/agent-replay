@@ -82,20 +82,100 @@ Prepare the isolated verifier first, then drop cached names corresponding to
 workspace modules and give the workspace priority. Reject ambiguous builtin,
 frozen and conflicting namespace imports. Check the runtime search path before loading a submitted namespace. A [regular package wins over namespace portions](https://peps.python.org/pep-0420/#specification) even when that package has never been imported. Keep the adapter's own imports separate.
 
-## Measure instruction changes
+## Let local signals choose what a model reads
 
-[An efficiency study](https://arxiv.org/abs/2601.20404) reports lower median
-runtime with AGENTS.md. [A broader evaluation](https://arxiv.org/abs/2602.11988)
-reports increased cost and often worse success. Both effects are plausible.
-Propose small, evidence-linked rules for review. Never edit the user's config.
-Compare the same task and solver with and without the proposed rule, repeating
-trials and recording regressions, errors and costs. As in [Anthropic's guidance](https://www.anthropic.com/research/demystifying-evals-for-ai-agents),
+A model that reads every session would cost millions of tokens on a normal
+archive, and most of it would be uneventful work. [Clio](https://arxiv.org/html/2412.13678v1)
+puts a model on each conversation and reports about $49 per 100,000 short ones.
+Coding sessions are far longer. Two studies of real coding sessions show a
+cheaper way in. [How Coding Agents Fail Their Users](https://arxiv.org/abs/2605.29442)
+covers 20,574 sessions and finds that misalignment shows in what the user says
+next: 91% of cases needed an explicit correction. [SWE-chat](https://arxiv.org/abs/2604.20779)
+finds pushback in 39% of turns, too many to send but easy to detect.
+
+So the first two tiers are plain code. Tier one scores each turn for pushback,
+repeated requests, interruptions, needless questions and rules the agent cites
+as its reason. Tier two removes duplicates, matches incidents to the rules that
+were loaded and groups similar ones with TF-IDF and agglomerative clustering. We
+do not use embeddings: the index has them only for part of the text, and the rule
+an agent cites is a stronger key than similarity. Only tier three calls a model,
+on one short packet per group. [Docent](https://github.com/TransluceAI/docent)
+and [FALAT](https://arxiv.org/abs/2606.00765) have a model read whole transcripts,
+which suits a benchmark run, not years of history.
+
+There is no default token cap. A cap hides misses. Instead we ordered the queue
+so findings come early, and stop when they dry up. We measured this on one real
+archive against six instruction problems found by hand.
+
+| Setting | Groups read | Tokens | Problems found |
+| --- | --- | --- | --- |
+| Everything in scope, 5 runs | 168 | 138,000 to 141,000 | 6, 5, 6, 6 and 6 of 6 |
+| Default, stop after 24 dry groups | 54 | about 60,000 | 6 of 6 |
+
+Every find came in the first 30 groups, so the default loses nothing here and
+reads less than half. Three changes made the difference between missing issues and finding
+them: groups that cite a live rule go first, batches hold six groups, and the
+model owes a verdict for every one. We rejected larger batches because the same
+model then skipped clear cases. Smaller models found most issues but proposed
+more noise or found some late, so the default is the user's most used Claude
+model. To check what the filter throws away, we read 160 random unflagged replies
+from 2,799 and found no new problem, so with 95% confidence fewer than about 2%
+of unflagged replies hide one. The archive and hand labels belong to one person, so expect
+other numbers elsewhere.
+
+A user can still set a limit, as a share of the weekly plan. We read the plan's
+own usage figure from the client before and after each batch. It moves in steps of
+1%, so the limit is approximate for small runs.
+
+## Judge the models people use now
+
+Old failures of retired models fill a long archive. For each family, keep the
+most used recent model and the newest. The first is where fixes pay off today.
+The second is where the user is heading. Weight messages with a 30-day half-life,
+so a favorite from last spring fades. Merge dated snapshots and effort suffixes.
+Router labels such as "auto" name no model and are skipped. Report the choice and
+what was left out, because a silent filter looks like missing data.
+
+## Change the cause, then prove it
+
+The first version printed a canned rule for each signal, such as advice to rerun
+tests after a failure. It never read the instructions the agent had. We removed
+it. In the real archive, the problems came from rules that already existed and
+covered too much: an approval gate that also blocked work the user had just asked
+for, or a research duty that applied to picking a color. More advice cannot fix
+that. The [survey of agent failures](https://arxiv.org/abs/2612.05702) makes the
+same point: the visible failure is often not the cause.
+
+A fix is therefore an exact edit to the text that caused the behavior. Plain code
+rejects a proposal that keeps the causal text and appends to it, that nobody can
+check, or that does not match the current file. This follows
+[GEPA](https://arxiv.org/abs/2507.19457), which reflects on traces and accepts a
+change only when it improves results. Broad studies disagree about instruction
+files: [one](https://arxiv.org/abs/2601.20404) reports lower median runtime with
+AGENTS.md, [another](https://arxiv.org/abs/2602.11988) higher cost and often worse
+success. That is a reason to test each edit, not to trust any.
+
+Run the same task with and without the edit, alternate the order, and report every
+task by itself, including tasks that did not reproduce the problem. Add guard
+tasks for behavior that must survive, since deleting every gate would also "fix"
+an approval problem. Judge actions through tool calls instead of wording where
+possible. As in [Anthropic's guidance](https://www.anthropic.com/research/demystifying-evals-for-ai-agents),
 keep trial outcomes separate from harness failures. In Python checks, attribute
-exceptions in workspace code and imports from that code to the candidate.
-A syntax error in the verifier or failure entirely outside the workspace is
-a grader error unless the verifier explicitly raises an assertion. File and
-stack provenance are a heuristic for reviewed tests, not a security boundary. A small local comparison
-is descriptive. Validate on held-out tasks before adopting a rule.
+exceptions in workspace code to the candidate. A syntax error in the verifier is a
+grader error. Never edit the user's files.
+
+## Replay with the real client
+
+Instruction problems depend on how a client loads files, skills and tools, so a
+bare chat request cannot reproduce them. Run Claude Code itself in Bubblewrap with
+an empty home, the task's instruction files and a small Git repository. Bubblewrap
+is already a dependency of Claude Code's own sandbox on Linux. The user's home is
+not mounted. Only a short-lived copy of the login token enters, and a trial does
+not start when that token is about to expire, because a refresh inside the sandbox
+could sign the user out. The client needs the network, so this runner is for tasks
+the operator reviewed. Fake commands on the path stand in for servers. Other
+clients can join through the adapter contract. We started with Claude Code because
+it reports tool calls, tokens and plan usage in one stream.
 
 ## One protocol, host-specific packaging
 

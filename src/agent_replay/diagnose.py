@@ -56,7 +56,8 @@ for it: a rule that does not fit the situation is a finding even if no harm foll
 Return only JSON, with one verdict per case and one finding for each verdict that is not "none":
 {"verdicts":{"C1":"instruction","C2":"none"},"findings":[{"case":"C1","cause":"instruction","rule":"R1","title":"at most 10 words",\
 "root_cause":"which words caused what, in one or two sentences",\
-"old":"exact substring of the rule to replace","new":"replacement text, empty to delete",\
+"old":"exact substring of the rule to replace, in whole sentences",\
+"new":"replacement sentences that read well in place, empty to delete",\
 "expected":"observable behavior after the fix","guard":"behavior that must not change"}]}
 For "missing", leave "rule" and "old" empty and put the whole new rule in "new". \
 Use an empty list when nothing qualifies."""

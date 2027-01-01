@@ -88,7 +88,6 @@ _WEIGHTS = {
 }
 THRESHOLD = 2.0
 UNCITED_FLOOR = 2.0
-UNCITED_FLOOR = 2.0
 _QUOTE = re.compile(
     r"\[Assistant quote\]\(t3-citation:[^)]*\)|\[assistant-quote-\d+\]|<assistant_citations>.*?(?:</assistant_citations>|\Z)"
     r"|!?\[[^\]]*\]\(t3-context:[^)]*\)",
