@@ -104,7 +104,7 @@ def test_a_reworded_fix_is_listed_once(tmp_path, monkeypatch):
         return {**made.model_dump(), "id": made.id}
 
     def listed():
-        return {f["edits"][0]["new"]: f["replaces"] for f in saved_fixes()}
+        return {f["edits"][0]["new"]: [r["id"] for r in f["replaces"]] for f in saved_fixes()}
 
     deploy = fix("- Deploy when asked to.", 1, 2, old=ask)
     sources = fix("- Name a source for outside facts.", 3, 4, old=name)
@@ -134,10 +134,13 @@ def test_a_reworded_fix_is_listed_once(tmp_path, monkeypatch):
 
 def test_different_fixes_from_one_turn_stay_listed(tmp_path, monkeypatch):
     monkeypatch.setenv("AGENT_REPLAY_HOME", str(tmp_path))
+    both = "Restart the services, ask the user to approve, reset the demo data and post a note when it is done."
     first, second = "Ask the user before every test run.", "Compare five sources before every answer."
     told = {
         "tests": ("Run requested tests without asking", "The user approved each run.", first),
         "sources": ("Limit research to outside facts", "No source settles a design choice.", second),
+        "approve": ("Check staging without approval", "Every staging check waited for a yes.", both),
+        "reset": ("Keep the demo data", "Records the user worked on were deleted.", both),
         "mood": ("Imperative commit subjects", "No rule says how to word a subject.", ""),
         "mood again": (
             "Commit subjects are commands",
@@ -151,6 +154,8 @@ def test_different_fixes_from_one_turn_stay_listed(tmp_path, monkeypatch):
     new = {
         "tests": "Run the tests a task asks for.",
         "sources": f"{first} Look for sources only when the answer depends on outside facts.",
+        "approve": both.replace("ask the user to approve, ", ""),
+        "reset": both.replace("reset", "keep"),
         "mood": "- Write commit subjects in the imperative mood.",
         "mood again": "- Use the imperative mood for commit subjects.",
         "ticket": "- End every commit message with the ticket number.",
@@ -180,9 +185,12 @@ def test_different_fixes_from_one_turn_stay_listed(tmp_path, monkeypatch):
                 ids[fix.id] = name
                 made.append({**fix.model_dump(), "id": fix.id})
             save_fixes(made)
-        return {ids[f["id"]]: [ids[i] for i in f["replaces"]] for f in saved_fixes()}
+        return {ids[f["id"]]: [ids[r["id"]] for r in f["replaces"]] for f in saved_fixes()}
 
     assert runs("tests", "sources") == {"sources": [], "tests": []}, "the bullet still asks before tests"
+    assert runs("sources", "tests") == {"tests": [], "sources": []}
+    for one, two in (("approve", "reset"), ("reset", "approve")):
+        assert runs(one, two) == {two: [], one: []}, "the sentence they share is copied, not changed"
     assert runs("mood", "schema") == {"schema": [], "mood": []}
     assert runs("mood", "mood again") == {"mood again": ["mood"]}
     assert runs("mood + ticket", "ticket again", "mood again") == {

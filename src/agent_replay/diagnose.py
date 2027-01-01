@@ -910,7 +910,7 @@ def render_fix(item: dict) -> str:
     if now != "open":
         lines.append(f"  Status: {_STATUS[now]}")
     if older := item.get("replaces"):
-        lines.append(f"  Earlier wording: {', '.join(older)}")
+        lines += [f"  Earlier wording: {o['id']}  {o['title']}" for o in older]
     if result := item.get("result"):
         before, after = (result["summary"][arm] for arm in ("baseline", "proposed"))
         lines.append(

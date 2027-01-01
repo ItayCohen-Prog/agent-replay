@@ -42,9 +42,9 @@ host shows a notice where another shows the request. Round 38 rejected the first
 up: its new test passed only where Claude Code is installed, and a narrower filter let the client's own
 notes through as instructions when its config folder has another name. Using the installed version a
 second time showed one more: each run words a fix a little differently, so the list held 13 entries for 7
-problems. The list now shows the newest wording and names the earlier ones. Rounds 40 and 41 rejected the
-first two versions, which hid a different fix when both came from one turn. The third compares the
-wording, with a limit measured on 1,656 pairs of fixes from 25 real runs.
+problems. The list now shows the newest wording and names the earlier ones. Rounds 40 to 42 rejected
+three versions that could hide a different fix. The fourth compares only the words a fix adds, with a
+limit measured on 1,662 pairs of fixes from 25 real runs, and shows the title of everything it folds.
 
 Reviewers worked by building small archives and running the real importer, not by reading the
 diff. That is how they found that most defects sat in the seams: between a client's file format

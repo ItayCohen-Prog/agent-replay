@@ -50,10 +50,18 @@ def save_fixes(fixes: list[dict]) -> None:
         )
 
 
-# Measured on 1,656 pairs of fixes with a shared turn, from 25 real runs: 99% of pairs that edit the same
-# words and 89% of new rules on the same topic score higher. Four pairs sorted under different topics did
-# too, and all four were rewordings. A duplicate in the list costs less than a hidden fix.
+# Measured on 1,662 pairs of fixes with a shared turn, from 25 real runs: 98% of pairs that edit the same
+# words and 89% of new rules on the same topic score higher. A duplicate in the list costs less than a
+# hidden fix.
 ALIKE = 0.25
+
+
+def _said(fix: dict) -> set[str]:
+    """The words of a fix, without the part of the rule that it only copies."""
+    edit = fix["edits"][0]
+    added = set(_WORD.findall(edit["new"].lower())) - set(_WORD.findall(edit["old"].lower()))
+    prose = " ".join([fix["title"], fix["root_cause"], fix["expected"]]).lower()
+    return (set(_WORD.findall(prose)) | added) - ENGLISH_STOP_WORDS
 
 
 def _likeness(new: dict, old: dict) -> float:
@@ -68,11 +76,7 @@ def _likeness(new: dict, old: dict) -> float:
     apart = a["old"] not in b["old"] and b["old"] not in a["old"]
     if a["path"] != b["path"] or apart or (b["old"] and b["old"] in a["new"]):
         return 0
-    x, y = (
-        set(_WORD.findall(" ".join([f["title"], f["root_cause"], f["expected"], e["new"]]).lower()))
-        - ENGLISH_STOP_WORDS
-        for f, e in ((new, a), (old, b))
-    )
+    x, y = (_said(f) for f in (new, old))
     score = len(x & y) / max(1, len(x | y))
     return score if score >= ALIKE else 0
 
@@ -81,7 +85,7 @@ def _current(fixes: list[dict]) -> list[dict]:
     """Fold an untested fix into the one that a later run wrote for the same problem.
 
     A model words the same fix differently each time, so its ID differs too. One fix stands for at most one
-    of an earlier run, because that run already told its own fixes apart. `replaces` names the older IDs.
+    of an earlier run, because that run already told its own fixes apart. `replaces` names the older ones.
     """
     kept: list[dict] = []
     for _, run in groupby(fixes, key=lambda f: f["created"]):
@@ -98,7 +102,7 @@ def _current(fixes: list[dict]) -> list[dict]:
             if score and n not in taken and o not in folded:
                 taken.add(n)
                 folded.add(o)
-                kept[n]["replaces"].append(older[o]["id"])
+                kept[n]["replaces"].append({"id": older[o]["id"], "title": older[o]["title"]})
         kept += [{**old, "replaces": []} for o, old in enumerate(older) if o not in folded]
     return kept
 
