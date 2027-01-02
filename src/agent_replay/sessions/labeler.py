@@ -43,10 +43,36 @@ _ASSIGNED_SECRET = re.compile(
 )
 _PEM = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.S)
 _HEX = re.compile(r"\b[0-9a-fA-F]{32,}\b")
+# A login pasted without a label: "me@site.com hunter2xyz", also inside quotes or escaped JSON.
+# The value needs a letter and a digit or symbol. Addresses, file and attribute names, versions,
+# dates and short commit hashes are not values. A quoted value may have up to three words.
+_EMAIL = r"[\w.+-]{1,64}@(?:[a-z\d-]{1,63}\.){1,4}[a-z]{2,24}(?![\w-]|\.\w)"
+_GAP = r"(?:\s|\\{1,4}[nrt])"
+_QUOTE = "\"'`“”‘’"
+_PASS = r"\w!@#$%^&*+?~"
+_EMAIL_LOGIN = re.compile(
+    rf"(?i)((?<![\w.+-]){_EMAIL}[\\{_QUOTE}*)>\]]{{0,6}}"
+    rf"(?:{_GAP}{{0,12}}[,;:|=]{_GAP}{{0,12}}|{_GAP}{{1,12}}(?:(?:/|->?|and|with|is|was){_GAP}{{1,12}})?)"
+    rf"[*(\[]{{0,3}}(\\{{0,4}}[{_QUOTE}])?[*]{{0,2}})"
+    rf"(?!{_EMAIL})"
+    # Two or three words in quotes.
+    rf"(?:(?(2)(?=[^{_QUOTE}\\]{{0,120}}[\d!@#$%^&*?~])(?=[^{_QUOTE}\\]{{6}})"
+    rf"[^\s{_QUOTE}\\]{{1,40}}(?:[ ][^\s{_QUOTE}\\]{{1,40}}){{1,2}}(?=\\{{0,4}}[{_QUOTE}])|(?!))"
+    r"|(?!\d{4}-\d\d-\d\d|[\da-f]{7,12}\b|v?\d+(?:\.\d+)+\b"
+    rf"|\w+(?:\.\w+)*\.[a-z]\w*(?![{_PASS}-]|\.\w))"
+    rf"(?=[{_PASS}.-]{{0,128}}[a-z])(?=[{_PASS}.-]{{0,128}}[\d!@#$%^&*?~])"
+    rf"[\w!#$%^*+~][{_PASS}.-]{{4,126}}[{_PASS}-](?=[.:)\]>}}]{{0,3}}(?:[\s\\{_QUOTE}|<,;]|$)))"
+)
+
+
+def mask_logins(text: str) -> str:
+    """Run this before other masks. They can remove the address that marks the next word as a login."""
+    return _EMAIL_LOGIN.sub(r"\1[redacted]", text)
 
 
 def redact(text: str) -> str:
     """Remove likely secrets before text leaves the machine (titles and topic names)."""
+    text = mask_logins(text)
     text = _PEM.sub("[redacted key]", text)
     text = _ASSIGNED_SECRET.sub(lambda m: f"{m.group(1)}{m.group(2)}[redacted]", text)
     text = _SECRET.sub("[redacted]", text)

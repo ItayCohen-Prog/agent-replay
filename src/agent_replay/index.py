@@ -11,7 +11,7 @@ import orjson
 
 from .sessions.config import load_config
 from .sessions.db import connect_reader
-from .sessions.labeler import redact
+from .sessions.labeler import mask_logins, redact
 from .sessions.model import diagnostic_channels
 
 
@@ -90,7 +90,7 @@ _MASKS = tuple((re.compile(pattern, re.I), new) for pattern, new in _MASKS)
 
 def mask(text: str | None) -> str:
     """Mask before clipping. Snippets can still contain private information."""
-    text = text or ""
+    text = mask_logins(text or "")
     for pattern, new in _MASKS:
         text = pattern.sub(new, text)
     return redact(text)
