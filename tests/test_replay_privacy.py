@@ -90,6 +90,13 @@ def test_mask_before_clipping_and_search_returns_only_metadata(tmp_path):
         "mysql -u root -pcanary99 shop",
         "https://files.example/a.zip?expires=1&sig=canary99",
         "https://hooks.slack.com/services/T0/B0/canary99",
+        "log in as bob@shop.example canary99",
+        "bob@shop.example\ncanary99\nthen open settings",
+        "bob@shop.example / `canary99`",
+        "bob@shop.example:canary99",
+        "bob+test@mail.shop.example, canary99.",
+        'login("bob@shop.example", "canary99!")',
+        "sign in with bob@shop.example and canary99",
     ],
 )
 def test_common_secret_names_are_masked(text):
@@ -113,6 +120,14 @@ def test_common_secret_names_are_masked(text):
         "The password field is required",
         "0b7c1a52-1f0c-4c11-9a51-aaaaaaaaaaaa",
         "test_the_client_reads_rules_after_switching_models",
+        "mail bob@shop.example tomorrow about the release",
+        "bob@shop.example 2027-01-02 fixed the header",
+        "bob@shop.example 1a2b3c4d Fix the header",
+        "a1@shop.example, b2@shop.example",
+        "git@github.com:shop/repo2.git",
+        "https://x/bob@shop.example/page12.html",
+        "bob@shop.example report2.pdf",
+        '{"email":"bob@shop.example","displayName":"Bob 2"}',
     ],
 )
 def test_ordinary_text_survives_masking(text):

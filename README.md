@@ -220,7 +220,7 @@ The layout and the topic boundaries come from the embeddings. The language model
 Transcripts hold source code, file contents and sometimes secrets, so it's worth knowing exactly what leaves the machine.
 
 - With the default settings, the only data sent anywhere goes to OpenAI for naming: a digest of up to 900 characters per untitled session, plus up to 10 example titles and 6 keywords per topic.
-- Before sending, the labeler masks API keys and tokens (OpenAI, GitHub, GitLab, Slack, AWS, Google, Hugging Face), JWTs, private-key blocks, long hex strings, and values assigned to words like password, secret, token or api_key. This is pattern-based and can miss a secret written in plain prose.
+- Before sending, the labeler masks API keys and tokens (OpenAI, GitHub, GitLab, Slack, AWS, Google, Hugging Face), JWTs, private-key blocks, long hex strings, values assigned to words like password, secret, token or api_key, and a password pasted right after an email address. This is pattern-based and can miss a secret written in plain prose.
 - Set `[labels] backend = "keywords"` to send nothing at all. With the default local embedding backend, the whole pipeline then runs offline.
 - The web UI listens on 127.0.0.1 only and has no login. Don't expose it on a network interface.
 

@@ -43,6 +43,16 @@ _ASSIGNED_SECRET = re.compile(
 )
 _PEM = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.S)
 _HEX = re.compile(r"\b[0-9a-fA-F]{32,}\b")
+# A login pasted without a label: "me@site.com hunter2xyz". The value needs a letter and a digit or
+# symbol. Addresses, file and attribute names, dates and short commit hashes are not values.
+_EMAIL = r"[\w.+-]{1,64}@(?:[a-z\d-]{1,63}\.){1,4}[a-z]{2,24}(?![\w-]|\.\w)"
+_EMAIL_LOGIN = re.compile(
+    rf"(?i)((?<![\w.+-]){_EMAIL}"
+    r"(?:[\"'`*)>]{0,3}(?:\s{1,3}|\s{0,2}[,;:|]\s{0,2}|\s{1,2}(?:/|->?|and|with)\s{1,2})[\"'`*(]{0,3}))"
+    rf"(?!{_EMAIL}|\d{{4}}-\d\d-\d\d|[\da-f]{{7,12}}\b|\w+(?:\.\w+)+(?![\w!@#$%^&*+?~-]))"
+    r"(?=[\w!@#$%^&*+.?~-]{0,64}[a-z])(?=[\w!@#$%^&*+.?~-]{0,64}[\d!@#$%^&*?~])"
+    r"[\w!#%^*+~][\w!@#$%^&*+.?~-]{4,62}[\w!@#$%^&*+?~](?=[.,;)]{0,2}(?:[\s\"'`|]|$))"
+)
 
 
 def redact(text: str) -> str:
@@ -50,6 +60,7 @@ def redact(text: str) -> str:
     text = _PEM.sub("[redacted key]", text)
     text = _ASSIGNED_SECRET.sub(lambda m: f"{m.group(1)}{m.group(2)}[redacted]", text)
     text = _SECRET.sub("[redacted]", text)
+    text = _EMAIL_LOGIN.sub(r"\1[redacted]", text)
     return _HEX.sub("[redacted]", text)
 
 
