@@ -43,24 +43,34 @@ _ASSIGNED_SECRET = re.compile(
 )
 _PEM = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.S)
 _HEX = re.compile(r"\b[0-9a-fA-F]{32,}\b")
-# A login pasted without a label: "me@site.com hunter2xyz". The value needs a letter and a digit or
-# symbol. Addresses, file and attribute names, dates and short commit hashes are not values.
+# A login pasted without a label: "me@site.com hunter2xyz", also inside quotes or escaped JSON.
+# The value needs a letter and a digit or symbol. Addresses, file and attribute names, versions,
+# dates and short commit hashes are not values. A quoted value may have up to three words.
 _EMAIL = r"[\w.+-]{1,64}@(?:[a-z\d-]{1,63}\.){1,4}[a-z]{2,24}(?![\w-]|\.\w)"
+_GAP = r"(?:\s|\\{1,4}[nrt])"
 _EMAIL_LOGIN = re.compile(
-    rf"(?i)((?<![\w.+-]){_EMAIL}"
-    r"(?:[\"'`*)>]{0,3}(?:\s{1,3}|\s{0,2}[,;:|]\s{0,2}|\s{1,2}(?:/|->?|and|with)\s{1,2})[\"'`*(]{0,3}))"
-    rf"(?!{_EMAIL}|\d{{4}}-\d\d-\d\d|[\da-f]{{7,12}}\b|\w+(?:\.\w+)+(?![\w!@#$%^&*+?~-]))"
+    rf"(?i)((?<![\w.+-]){_EMAIL}[\\\"'`*)>\]]{{0,6}}"
+    rf"(?:{_GAP}{{0,8}}[,;:|=]{_GAP}{{0,8}}|{_GAP}{{1,8}}(?:(?:/|->?|and|with){_GAP}{{1,8}})?)"
+    r"[*(\[]{0,3}(\\{0,4}[\"'`])?[*]{0,2})"
+    rf"(?!{_EMAIL}|\d{{4}}-\d\d-\d\d|[\da-f]{{7,12}}\b|v?\d+(?:\.\d+)+\b"
+    r"|\w+(?:\.\w+)*\.[a-z]\w*(?![\w!@#$%^&*+?~-]|\.\w))"
     r"(?=[\w!@#$%^&*+.?~-]{0,64}[a-z])(?=[\w!@#$%^&*+.?~-]{0,64}[\d!@#$%^&*?~])"
-    r"[\w!#%^*+~][\w!@#$%^&*+.?~-]{4,62}[\w!@#$%^&*+?~](?=[.,;)]{0,2}(?:[\s\"'`|]|$))"
+    r"(?:[\w!#%^*+~]|(?-i:\$(?=[A-Z\d])))[\w!@#$%^&*+.?~-]{4,62}[\w!@#$%^&*+?~-]"
+    r"(?(2)(?:[ ][^\s\\\"'`]{1,40}){0,2}(?=\\{0,4}[\"'`])|(?=[.,;:)\]>}]{0,3}(?:[\s\\\"'`|<]|$)))"
 )
+
+
+def mask_logins(text: str) -> str:
+    """Run this before other masks. They can remove the address that marks the next word as a login."""
+    return _EMAIL_LOGIN.sub(r"\1[redacted]", text)
 
 
 def redact(text: str) -> str:
     """Remove likely secrets before text leaves the machine (titles and topic names)."""
+    text = mask_logins(text)
     text = _PEM.sub("[redacted key]", text)
     text = _ASSIGNED_SECRET.sub(lambda m: f"{m.group(1)}{m.group(2)}[redacted]", text)
     text = _SECRET.sub("[redacted]", text)
-    text = _EMAIL_LOGIN.sub(r"\1[redacted]", text)
     return _HEX.sub("[redacted]", text)
 
 

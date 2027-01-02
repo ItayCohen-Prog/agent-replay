@@ -97,10 +97,26 @@ def test_mask_before_clipping_and_search_returns_only_metadata(tmp_path):
         "bob+test@mail.shop.example, canary99.",
         'login("bob@shop.example", "canary99!")',
         "sign in with bob@shop.example and canary99",
+        "bob@shop.example    canary99",
+        "[bob@shop.example canary99]",
+        "**bob@shop.example** **canary99**",
+        "bob@shop.example=canary99",
+        "bob@shop.example canary99-",
+        "bob@shop.example $Canary99",
+        'bob@shop.example "canary99 canary99"',
+        'bob@shop.example "Winter2024 canary99"',
+        "bob@shop.example canary99.2024",
+        "bob@shop.example correct.canary99.9",
+        "password: bob@shop.example canary99",
+        "credentials: bob@shop.example canary99",
+        "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8@shop.example canary99",
+        r"{\"stdout\":\"login bob@shop.example canary99\"}",
+        r'{"text":"bob@shop.example\ncanary99\nthen open settings"}',
+        r"[\"bob@shop.example\", \"canary99\"]",
     ],
 )
 def test_common_secret_names_are_masked(text):
-    assert "canary99" not in mask(text)
+    assert "canary99" not in mask(text).lower()
 
 
 @pytest.mark.parametrize(
@@ -127,6 +143,9 @@ def test_common_secret_names_are_masked(text):
         "git@github.com:shop/repo2.git",
         "https://x/bob@shop.example/page12.html",
         "bob@shop.example report2.pdf",
+        "bob@shop.example v1.2.3 is out",
+        'send("bob@shop.example", settings.retry2)',
+        '{"to":"bob@shop.example","note":"Fixed 3 bugs in the header"}',
         '{"email":"bob@shop.example","displayName":"Bob 2"}',
     ],
 )
